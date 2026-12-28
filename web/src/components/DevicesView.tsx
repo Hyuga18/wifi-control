@@ -3,12 +3,32 @@ import { Gauge, Pencil, ShieldBan, ShieldCheck } from "lucide-react";
 import type { DashboardView, DeviceView } from "../api";
 
 const SPEED_PRESETS = [
-  { label: "Unlimited", down: null, up: null },
-  { label: "1 Mbps", down: 1, up: 0.5 },
-  { label: "3 Mbps", down: 3, up: 1 },
-  { label: "5 Mbps", down: 5, up: 2 },
-  { label: "10 Mbps", down: 10, up: 5 },
+  { label: "Unlimited", downKBps: null, upKBps: null },
+  { label: "50 KB/s", downKBps: 50, upKBps: 25 },
+  { label: "100 KB/s", downKBps: 100, upKBps: 50 },
+  { label: "250 KB/s", downKBps: 250, upKBps: 100 },
+  { label: "1 Mbps", downKBps: 125, upKBps: 63 },
+  { label: "3 Mbps", downKBps: 375, upKBps: 125 },
+  { label: "5 Mbps", downKBps: 625, upKBps: 250 },
+  { label: "10 Mbps", downKBps: 1250, upKBps: 625 },
 ] as const;
+
+type SpeedUnit = "KB/s" | "Mbps";
+
+export function isNeatMbps(downKBps: number, upKBps: number): boolean {
+  const downNeat = downKBps >= 125 && downKBps % 125 === 0;
+  const upNeat = upKBps >= 63 && (upKBps % 125 === 0 || (upKBps * 2) % 125 <= 1);
+  return downNeat && upNeat;
+}
+
+export function formatSpeedPair(downKBps: number, upKBps: number): string {
+  if (!isNeatMbps(downKBps, upKBps)) {
+    return `${downKBps}↓ / ${upKBps}↑ KB/s`;
+  }
+  const downMbps = Math.round((downKBps / 125) * 100) / 100;
+  const upMbps = Math.round((upKBps / 125) * 100) / 100;
+  return `${downMbps}↓ / ${upMbps}↑ Mbps`;
+}
 
 interface Props {
   dashboard: DashboardView;
@@ -19,7 +39,7 @@ interface Props {
   onAcknowledge: (mac: string) => Promise<boolean>;
   onBlock: (mac: string) => Promise<boolean>;
   onUnblock: (mac: string) => Promise<boolean>;
-  onSetSpeed: (mac: string, down: number, up: number) => Promise<boolean>;
+  onSetSpeedKBps: (mac: string, downKBps: number, upKBps: number) => Promise<boolean>;
   onClearSpeed: (mac: string) => Promise<boolean>;
 }
 
@@ -32,13 +52,14 @@ export function DevicesView({
   onAcknowledge,
   onBlock,
   onUnblock,
-  onSetSpeed,
+  onSetSpeedKBps,
   onClearSpeed,
 }: Props) {
   const [expanded, setExpanded] = useState<{ mac: string; mode: "limit" | "rename" } | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState("");
-  const [downDraft, setDownDraft] = useState("3");
-  const [upDraft, setUpDraft] = useState("1");
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>("KB/s");
+  const [downDraft, setDownDraft] = useState("100");
+  const [upDraft, setUpDraft] = useState("50");
 
   const toggleDrawer = (device: DeviceView, mode: "limit" | "rename") => {
     if (expanded?.mac === device.mac && expanded.mode === mode) {
@@ -47,9 +68,21 @@ export function DevicesView({
     }
     if (mode === "rename") {
       setNicknameDraft(device.nickname ?? device.name);
+    } else if (
+      device.speedLimit &&
+      isNeatMbps(device.speedLimit.downloadKBps, device.speedLimit.uploadKBps)
+    ) {
+      setSpeedUnit("Mbps");
+      setDownDraft(String(device.speedLimit.downloadMbps));
+      setUpDraft(String(device.speedLimit.uploadMbps));
+    } else if (device.speedLimit) {
+      setSpeedUnit("KB/s");
+      setDownDraft(String(device.speedLimit.downloadKBps));
+      setUpDraft(String(device.speedLimit.uploadKBps));
     } else {
-      setDownDraft(String(device.speedLimit?.downloadMbps ?? 3));
-      setUpDraft(String(device.speedLimit?.uploadMbps ?? 1));
+      setSpeedUnit("KB/s");
+      setDownDraft("100");
+      setUpDraft("50");
     }
     setExpanded({ mac: device.mac, mode });
   };
@@ -68,7 +101,9 @@ export function DevicesView({
     const down = Number(downDraft);
     const up = Number(upDraft);
     if (!Number.isFinite(down) || !Number.isFinite(up) || down <= 0 || up <= 0) return;
-    await onSetSpeed(mac, down, up);
+    const downKBps = speedUnit === "KB/s" ? Math.round(down) : Math.max(1, Math.round(down * 125));
+    const upKBps = speedUnit === "KB/s" ? Math.round(up) : Math.max(1, Math.round(up * 125));
+    await onSetSpeedKBps(mac, downKBps, upKBps);
   };
 
   const renderDeviceRow = (d: DeviceView) => {
@@ -87,7 +122,7 @@ export function DevicesView({
               {d.blocked && <span className="tag blocked">Blocked</span>}
               {d.speedLimit && (
                 <span className={`tag ${d.speedLimit.enforced || !d.online ? "capped" : "pending"}`}>
-                  {d.speedLimit.downloadMbps}↓ / {d.speedLimit.uploadMbps}↑ Mbps
+                  {formatSpeedPair(d.speedLimit.downloadKBps, d.speedLimit.uploadKBps)}
                   {d.online && !d.speedLimit.enforced ? " · syncing" : ""}
                 </span>
               )}
@@ -159,14 +194,14 @@ export function DevicesView({
             <div className="drawer-grid">
               <div>
                 <span className="field-label">
-                  Speed limit for {d.name} (converted to KB/s on ZLT S10G)
+                  Speed limit for {d.name} (1 KB/s – 1,000,000 KB/s on ZLT S10G)
                 </span>
                 <div className="preset-row">
                   {SPEED_PRESETS.map((p) => {
                     const active =
-                      p.down === null
+                      p.downKBps === null
                         ? !d.speedLimit
-                        : d.speedLimit?.downloadMbps === p.down && d.speedLimit?.uploadMbps === p.up;
+                        : d.speedLimit?.downloadKBps === p.downKBps && d.speedLimit?.uploadKBps === p.upKBps;
                     return (
                       <button
                         key={p.label}
@@ -175,12 +210,13 @@ export function DevicesView({
                         aria-pressed={active}
                         disabled={isBusy}
                         onClick={() => {
-                          if (p.down === null || p.up === null) {
+                          if (p.downKBps === null || p.upKBps === null) {
                             void onClearSpeed(d.mac);
                           } else {
-                            setDownDraft(String(p.down));
-                            setUpDraft(String(p.up));
-                            void onSetSpeed(d.mac, p.down, p.up);
+                            setSpeedUnit("KB/s");
+                            setDownDraft(String(p.downKBps));
+                            setUpDraft(String(p.upKBps));
+                            void onSetSpeedKBps(d.mac, p.downKBps, p.upKBps);
                           }
                         }}
                       >
@@ -192,27 +228,54 @@ export function DevicesView({
               </div>
 
               <form className="inline-form" onSubmit={(e) => void handleCustomSpeedSubmit(e, d.mac)}>
-                <label className="section-note" htmlFor={`down-${d.mac}`}>
-                  Custom Mbps (down / up):
-                </label>
+                <div className="preset-row" role="group" aria-label="Speed unit">
+                  {(["KB/s", "Mbps"] as const).map((unit) => (
+                    <button
+                      key={unit}
+                      type="button"
+                      className="preset-btn"
+                      aria-pressed={speedUnit === unit}
+                      onClick={() => {
+                        if (speedUnit === unit) return;
+                        const dVal = Number(downDraft);
+                        const uVal = Number(upDraft);
+                        if (Number.isFinite(dVal) && dVal > 0 && Number.isFinite(uVal) && uVal > 0) {
+                          if (unit === "Mbps") {
+                            setDownDraft(String(Math.round((dVal / 125) * 100) / 100));
+                            setUpDraft(String(Math.round((uVal / 125) * 100) / 100));
+                          } else {
+                            setDownDraft(String(Math.max(1, Math.round(dVal * 125))));
+                            setUpDraft(String(Math.max(1, Math.round(uVal * 125))));
+                          }
+                        }
+                        setSpeedUnit(unit);
+                      }}
+                    >
+                      {unit}
+                    </button>
+                  ))}
+                </div>
                 <input
                   id={`down-${d.mac}`}
+                  aria-label={`Download ${speedUnit}`}
                   className="input input-sm"
                   type="number"
-                  step="0.1"
-                  min="0.1"
-                  max="1000"
+                  step={speedUnit === "KB/s" ? "1" : "any"}
+                  min={speedUnit === "KB/s" ? "1" : "0.01"}
+                  max={speedUnit === "KB/s" ? "1000000" : "1000"}
+                  placeholder="Down"
                   value={downDraft}
                   onChange={(e) => setDownDraft(e.target.value)}
                   required
                 />
                 <input
-                  aria-label="Upload Mbps"
+                  aria-label={`Upload ${speedUnit}`}
                   className="input input-sm"
                   type="number"
-                  step="0.1"
-                  min="0.1"
-                  max="1000"
+                  step={speedUnit === "KB/s" ? "1" : "any"}
+                  min={speedUnit === "KB/s" ? "1" : "0.01"}
+                  max={speedUnit === "KB/s" ? "1000000" : "1000"}
+                  placeholder="Up"
                   value={upDraft}
                   onChange={(e) => setUpDraft(e.target.value)}
                   required

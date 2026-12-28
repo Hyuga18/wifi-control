@@ -1,6 +1,6 @@
 # Wi-Fi Control
 
-Personal home Wi-Fi controller for a **Globe At Home ZLT S10G** (`192.168.254.254`, firmware `ML100_CPE_3W0XX1G_R02B01P14`). Runs as a lightweight local daemon on macOS with a shared mobile-first PWA and a Tauri v2 macOS menu-bar wrapper.
+Personal home Wi-Fi controller for a **Globe At Home ZLT S10G** (`192.168.254.254`, firmware `ML100_CPE_3W0XX1G_R02B01P14`). Runs as a lightweight local daemon on macOS with a shared mobile-first PWA and a native macOS menu-bar `.app`.
 
 ## 1. Configure credentials (local only)
 
@@ -34,7 +34,26 @@ To try the UI with mock data before configuring `.env`:
 ROUTER_MODE=mock node --no-warnings=ExperimentalWarning server/dist/index.js
 ```
 
-## 4. Keep running in the background on macOS
+## 4. Native macOS Menu-Bar App (recommended — no Rust needed)
+
+Build the native Swift menu-bar `.app` (uses macOS built-in `swiftc`, auto-starts the local server if needed, and appears in the top-right menu bar):
+
+```bash
+pnpm build
+pnpm build:mac
+open "dist/Wi-Fi Control.app"
+```
+
+To install permanently in your user Applications folder (so Spotlight finds it and you can add it to **System Settings → General → Login Items**):
+
+```bash
+cp -R "dist/Wi-Fi Control.app" ~/Applications/
+open ~/Applications/"Wi-Fi Control.app"
+```
+
+Left-click the Wi-Fi icon in your menu bar to open the control popover; right-click for **Open in Browser / Reload / Quit**.
+
+## 5. Optional: Background daemon (`launchd`)
 
 ```bash
 chmod +x scripts/install-daemon.sh scripts/uninstall-daemon.sh
@@ -43,24 +62,8 @@ chmod +x scripts/install-daemon.sh scripts/uninstall-daemon.sh
 
 Remove later with `./scripts/uninstall-daemon.sh`.
 
-## 5. Remote access from your phone (Tailscale HTTPS PWA)
+## 6. Optional: Remote access later (Tailscale HTTPS PWA)
 
-1. Install [Tailscale](https://tailscale.com/download/mac) on your Mac and iPhone/Android, signed into the same account.
-2. Expose the local server privately over HTTPS inside your tailnet only:
-   ```bash
-   tailscale serve --bg 3480
-   ```
-3. Open the printed `https://<your-mac>.<tailnet>.ts.net` URL on your phone and tap **Share → Add to Home Screen**.
-
-Remote control works whenever your Mac is at home, awake, and connected to the ZLT S10G Wi-Fi.
-
-## 6. Build the native macOS menu-bar app (Tauri v2)
-
-Requires Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and Tauri CLI (`pnpm add -Dw @tauri-apps/cli`). Make sure the local daemon (`http://127.0.0.1:3480`) is running, then build:
-
-```bash
-pnpm build
-pnpm tauri build
-```
-
-The Tauri window loads `http://127.0.0.1:3480` directly so the same `web/dist` bundle works for both the Mac menu-bar app and the remote Tailscale PWA.
+1. Install [Tailscale](https://tailscale.com/download/mac) on your Mac and phone, signed into the same account.
+2. Run `tailscale serve --bg 3480`.
+3. Open the printed `https://<your-mac>.<tailnet>.ts.net` URL on your phone → **Share → Add to Home Screen**.

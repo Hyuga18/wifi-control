@@ -14,6 +14,7 @@ import {
   reconcileRateLimits,
   validateAddBlockedDomain,
   validateBlockDevice,
+  validateSpeedKBps,
 } from "../src/domain/rules.js";
 
 describe("MAC utilities", () => {
@@ -53,6 +54,16 @@ describe("speed conversion (Mbps <-> KB/s)", () => {
     expect(kbpsToMbps(125)).toBe(1);
     expect(kbpsToMbps(625)).toBe(5);
     expect(kbpsToMbps(63)).toBe(0.5);
+  });
+
+  it("validates direct KB/s values from 1 KB/s up to router maximum", () => {
+    expect(validateSpeedKBps(1)).toBe(1);
+    expect(validateSpeedKBps(50)).toBe(50);
+    expect(validateSpeedKBps(125.4)).toBe(125);
+    expect(validateSpeedKBps(1_000_000)).toBe(1_000_000);
+    expect(() => validateSpeedKBps(0.6)).toThrow(/1 and 1000000/);
+    expect(() => validateSpeedKBps(0)).toThrow(/1 and 1000000/);
+    expect(() => validateSpeedKBps(1_000_001)).toThrow(/1 and 1000000/);
   });
 });
 

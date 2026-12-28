@@ -34,10 +34,16 @@ const renameSchema = z.object({
   known: z.boolean().optional(),
 });
 
-const speedLimitSchema = z.object({
-  downloadMbps: z.number().positive().max(1000),
-  uploadMbps: z.number().positive().max(1000),
-});
+const speedLimitSchema = z.union([
+  z.object({
+    downloadKBps: z.number().min(1).max(1_000_000),
+    uploadKBps: z.number().min(1).max(1_000_000),
+  }),
+  z.object({
+    downloadMbps: z.number().positive().max(1000),
+    uploadMbps: z.number().positive().max(1000),
+  }),
+]);
 
 const lockSchema = z.object({
   locked: z.boolean(),

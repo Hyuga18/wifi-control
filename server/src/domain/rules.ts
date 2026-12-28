@@ -72,6 +72,13 @@ export function mbpsToKBps(mbps: number): number {
   return Math.min(MAX_SPEED_KBPS, Math.max(MIN_SPEED_KBPS, kbps));
 }
 
+export function validateSpeedKBps(kbps: number): number {
+  if (!Number.isFinite(kbps) || kbps < MIN_SPEED_KBPS || kbps > MAX_SPEED_KBPS) {
+    throw new Error(`Speed limit must be between ${MIN_SPEED_KBPS} and ${MAX_SPEED_KBPS} KB/s`);
+  }
+  return Math.round(kbps);
+}
+
 export function kbpsToMbps(kbps: number): number {
   if (!Number.isFinite(kbps) || kbps <= 0) return 0;
   return Math.round((kbps / 125) * 100) / 100;

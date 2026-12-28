@@ -11,6 +11,7 @@ import {
   removeFromMacList,
   validateAddBlockedDomain,
   validateBlockDevice,
+  validateSpeedKBps,
 } from "../domain/rules.js";
 import type {
   AclMode,
@@ -340,7 +341,9 @@ export class WifiService {
 
   async setDeviceSpeedLimit(
     mac: string,
-    input: { downloadMbps: number; uploadMbps: number },
+    input:
+      | { downloadKBps: number; uploadKBps: number }
+      | { downloadMbps: number; uploadMbps: number },
   ): Promise<{ overflowMacs: string[] }> {
     const caps = await this.getCapabilities();
     if (!caps.rateLimit) {
@@ -348,8 +351,10 @@ export class WifiService {
     }
 
     const normalized = normalizeMac(mac);
-    const downloadKBps = mbpsToKBps(input.downloadMbps);
-    const uploadKBps = mbpsToKBps(input.uploadMbps);
+    const downloadKBps =
+      "downloadKBps" in input ? validateSpeedKBps(input.downloadKBps) : mbpsToKBps(input.downloadMbps);
+    const uploadKBps =
+      "uploadKBps" in input ? validateSpeedKBps(input.uploadKBps) : mbpsToKBps(input.uploadMbps);
 
     this.store.setSpeedLimit(normalized, downloadKBps, uploadKBps);
     this.store.markKnown(normalized, true);

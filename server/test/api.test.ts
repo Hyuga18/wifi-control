@@ -75,6 +75,19 @@ describe("HTTP API & WifiService integration", () => {
     expect(guest.speedLimit.downloadMbps).toBe(3);
     expect(guest.speedLimit.enforced).toBe(true);
 
+    // Apply low KB/s speed limit directly (e.g., 50 KB/s down / 25 KB/s up)
+    const kbLimit = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ downloadKBps: 50, uploadKBps: 25 }),
+    });
+    expect(kbLimit.status).toBe(200);
+    const dashKb = await (await app.request("/api/dashboard")).json();
+    const guestKb = dashKb.online.find((d: { mac: string }) => d.mac === "AA:BB:CC:DD:EE:04");
+    expect(guestKb.speedLimit.downloadKBps).toBe(50);
+    expect(guestKb.speedLimit.uploadKBps).toBe(25);
+    expect(guestKb.speedLimit.enforced).toBe(true);
+
     // Block guest device
     const block = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/block", {
       method: "POST",

@@ -117,10 +117,13 @@ export const api = {
     request(`/api/devices/${encodeURIComponent(mac)}/block`, { method: "POST" }),
   unblockDevice: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/unblock`, { method: "POST" }),
-  setSpeedLimit: (mac: string, downloadMbps: number, uploadMbps: number) =>
+  setSpeedLimit: (
+    mac: string,
+    payload: { downloadKBps: number; uploadKBps: number } | { downloadMbps: number; uploadMbps: number },
+  ) =>
     request<{ ok: true; overflowMacs: string[] }>(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, {
       method: "PUT",
-      body: JSON.stringify({ downloadMbps, uploadMbps }),
+      body: JSON.stringify(payload),
     }),
   clearSpeedLimit: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, { method: "DELETE" }),

@@ -7,7 +7,7 @@ import {
   type DashboardView,
   type WifiSettingsView,
 } from "./api";
-import { DevicesView } from "./components/DevicesView";
+import { DevicesView, formatSpeedPair } from "./components/DevicesView";
 import { SitesView } from "./components/SitesView";
 import { StatusView } from "./components/StatusView";
 import { WifiView } from "./components/WifiView";
@@ -409,11 +409,11 @@ export function App() {
             onUnblock={(mac) =>
               runDeviceAction(mac, () => api.unblockDevice(mac), "Device unblocked")
             }
-            onSetSpeed={(mac, down, up) =>
+            onSetSpeedKBps={(mac, downKBps, upKBps) =>
               runDeviceAction(
                 mac,
-                () => api.setSpeedLimit(mac, down, up),
-                `Speed cap set to ${down}↓ / ${up}↑ Mbps`,
+                () => api.setSpeedLimit(mac, { downloadKBps: downKBps, uploadKBps: upKBps }),
+                `Speed cap set to ${formatSpeedPair(downKBps, upKBps)}`,
               )
             }
             onClearSpeed={(mac) =>
