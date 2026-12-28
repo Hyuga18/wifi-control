@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "../src/api/app.js";
+import { DeviceStore } from "../src/db/store.js";
+import { MockRouterAdapter } from "../src/router/mock-router.js";
+import { WifiService } from "../src/service/wifi-service.js";
+
+describe("HTTP API & WifiService integration", () => {
+  const stores: DeviceStore[] = [];
+
+  afterEach(() => {
+    while (stores.length > 0) stores.pop()?.close();
+  });
+
+  function setup(appPin = "") {
+    const router = new MockRouterAdapter();
+    const store = new DeviceStore(":memory:");
+    stores.push(store);
+    const service = new WifiService(router, store);
+    const app = createApp({ service, appPin });
+    return { app, router, store, service };
+  }
+
+  it("enforces PIN authentication when APP_PIN is configured", async () => {
+    const { app } = setup("4321");
+
+    const unauth = await app.request("/api/dashboard");
+    expect(unauth.status).toBe(401);
+
+    const badLogin = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pin: "0000" }),
+    });
+    expect(badLogin.status).toBe(401);
+
+    const goodHeader = await app.request("/api/dashboard", {
+      headers: { "x-app-pin": "4321" },
+    });
+    expect(goodHeader.status).toBe(200);
+  });
+
+  it("lists devices, renames, blocks (with anti-lockout), limits speed, and locks Wi-Fi", async () => {
+    const { app } = setup();
+
+    const dash1 = await (await app.request("/api/dashboard")).json();
+    expect(dash1.routerReachable).toBe(true);
+    expect(dash1.online.length).toBe(4);
+    expect(dash1.newDeviceCount).toBe(3); // admin Mac is auto-known
+
+    // Refuses to block admin Mac
+    const selfBlock = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A01/block", {
+      method: "POST",
+    });
+    expect(selfBlock.status).toBe(400);
+
+    // Rename guest device
+    const rename = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nickname: "Guest Phone" }),
+    });
+    expect(rename.status).toBe(200);
+
+    // Apply 3 Mbps down / 1 Mbps up speed limit
+    const limit = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ downloadMbps: 3, uploadMbps: 1 }),
+    });
+    expect(limit.status).toBe(200);
+
+    const dash2 = await (await app.request("/api/dashboard")).json();
+    const guest = dash2.online.find((d: { mac: string }) => d.mac === "AA:BB:CC:DD:EE:04");
+    expect(guest.name).toBe("Guest Phone");
+    expect(guest.speedLimit.downloadMbps).toBe(3);
+    expect(guest.speedLimit.enforced).toBe(true);
+
+    // Block guest device
+    const block = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/block", {
+      method: "POST",
+    });
+    expect(block.status).toBe(200);
+
+    // Lock Wi-Fi (whitelist mode)
+    const lock = await app.request("/api/access-control/lock", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ locked: true }),
+    });
+    expect(lock.status).toBe(200);
+    const dash3 = await (await app.request("/api/dashboard")).json();
+    expect(dash3.wifiLocked).toBe(true);
+  });
+
+  it("validates Wi-Fi password length before updating", async () => {
+    const { app } = setup();
+    const tooShort = await app.request("/api/wifi/password", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "short" }),
+    });
+    expect(tooShort.status).toBe(400);
+
+    const ok = await app.request("/api/wifi/password", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "stronger-wifi-pass" }),
+    });
+    expect(ok.status).toBe(200);
+
+    const wifi = await (await app.request("/api/wifi")).json();
+    expect(wifi.password).toBe("stronger-wifi-pass");
+  });
+
+  it("adds, lists, normalizes, and removes blocked websites", async () => {
+    const { app } = setup();
+
+    const initial = await (await app.request("/api/blocked-sites")).json();
+    expect(initial.sites).toEqual([{ index: 0, domain: "tiktok.com" }]);
+
+    const added = await app.request("/api/blocked-sites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domain: "https://www.Facebook.com/watch" }),
+    });
+    expect(added.status).toBe(201);
+    const afterAdd = await added.json();
+    expect(afterAdd.sites.map((s: { domain: string }) => s.domain)).toEqual(["tiktok.com", "facebook.com"]);
+
+    const dup = await app.request("/api/blocked-sites", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domain: "facebook.com" }),
+    });
+    expect(dup.status).toBe(400);
+
+    const removed = await app.request("/api/blocked-sites/0", { method: "DELETE" });
+    expect(removed.status).toBe(200);
+    const afterDel = await removed.json();
+    expect(afterDel.sites).toEqual([{ index: 0, domain: "facebook.com" }]);
+  });
+});

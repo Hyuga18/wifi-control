@@ -1,0 +1,282 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { z } from "zod";
+import type { WifiService } from "../service/wifi-service.js";
+
+const PIN_COOKIE = "wc_pin";
+
+function sha256(value: string): Buffer {
+  return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function pinsMatch(expected: string, actual: string): boolean {
+  return crypto.timingSafeEqual(sha256(expected), sha256(actual));
+}
+
+const renameSchema = z.object({
+  nickname: z.string().max(64).nullable().optional(),
+  known: z.boolean().optional(),
+});
+
+const speedLimitSchema = z.object({
+  downloadMbps: z.number().positive().max(1000),
+  uploadMbps: z.number().positive().max(1000),
+});
+
+const lockSchema = z.object({
+  locked: z.boolean(),
+});
+
+const passwordSchema = z.object({
+  password: z.string().min(8, "Password must be at least 8 characters").max(63, "Password must be at most 63 characters"),
+});
+
+const pinLoginSchema = z.object({
+  pin: z.string().min(1),
+});
+
+const blockedSiteSchema = z.object({
+  domain: z.string().min(1, "Enter a website domain").max(200),
+});
+
+export interface AppOptions {
+  service: WifiService;
+  appPin?: string;
+  staticDir?: string;
+}
+
+export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono {
+  const app = new Hono();
+  const pinRequired = appPin.trim().length > 0;
+  const expectedPinHash = pinRequired ? sha256(appPin.trim()).toString("hex") : "";
+
+  const isAuthorized = (headerPin: string | undefined, cookieHash: string | undefined): boolean => {
+    if (!pinRequired) return true;
+    if (headerPin && pinsMatch(appPin.trim(), headerPin)) return true;
+    if (cookieHash && cookieHash.length === expectedPinHash.length) {
+      return crypto.timingSafeEqual(Buffer.from(expectedPinHash, "utf8"), Buffer.from(cookieHash, "utf8"));
+    }
+    return false;
+  };
+
+  app.get("/api/health", (c) => c.json({ ok: true, pinRequired }));
+
+  app.get("/api/auth/status", (c) => {
+    const authorized = isAuthorized(c.req.header("x-app-pin"), getCookie(c, PIN_COOKIE));
+    return c.json({ pinRequired, authorized });
+  });
+
+  app.post("/api/auth/login", async (c) => {
+    if (!pinRequired) return c.json({ ok: true });
+    const parsed = pinLoginSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || !pinsMatch(appPin.trim(), parsed.data.pin)) {
+      return c.json({ error: "Invalid PIN" }, 401);
+    }
+    const isHttps =
+      c.req.header("x-forwarded-proto") === "https" || c.req.url.startsWith("https://");
+    setCookie(c, PIN_COOKIE, expectedPinHash, {
+      httpOnly: true,
+      sameSite: "Strict",
+      secure: isHttps,
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/auth/logout", (c) => {
+    deleteCookie(c, PIN_COOKIE, { path: "/" });
+    return c.json({ ok: true });
+  });
+
+  // Protect all remaining /api/* routes when APP_PIN is configured.
+  app.use("/api/*", async (c, next) => {
+    if (
+      c.req.path === "/api/health" ||
+      c.req.path.startsWith("/api/auth/")
+    ) {
+      return next();
+    }
+    if (!isAuthorized(c.req.header("x-app-pin"), getCookie(c, PIN_COOKIE))) {
+      return c.json({ error: "PIN required" }, 401);
+    }
+    return next();
+  });
+
+  app.get("/api/dashboard", async (c) => {
+    const data = await service.getDashboard();
+    return c.json(data);
+  });
+
+  app.patch("/api/devices/:mac", async (c) => {
+    const parsed = renameSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, 400);
+    }
+    try {
+      const mac = decodeURIComponent(c.req.param("mac"));
+      if (parsed.data.nickname !== undefined) {
+        const updated = service.renameDevice(mac, parsed.data.nickname);
+        return c.json({ device: updated });
+      }
+      if (parsed.data.known) {
+        service.acknowledgeDevice(mac);
+      }
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid device" }, 400);
+    }
+  });
+
+  app.post("/api/devices/:mac/block", async (c) => {
+    try {
+      await service.blockDevice(decodeURIComponent(c.req.param("mac")));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to block device" }, 400);
+    }
+  });
+
+  app.post("/api/devices/:mac/unblock", async (c) => {
+    try {
+      await service.unblockDevice(decodeURIComponent(c.req.param("mac")));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to unblock device" }, 400);
+    }
+  });
+
+  app.put("/api/devices/:mac/speed-limit", async (c) => {
+    const parsed = speedLimitSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid speed limit" }, 400);
+    }
+    try {
+      const result = await service.setDeviceSpeedLimit(
+        decodeURIComponent(c.req.param("mac")),
+        parsed.data,
+      );
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to set speed limit" }, 400);
+    }
+  });
+
+  app.delete("/api/devices/:mac/speed-limit", async (c) => {
+    try {
+      await service.clearDeviceSpeedLimit(decodeURIComponent(c.req.param("mac")));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to remove speed limit" }, 400);
+    }
+  });
+
+  app.put("/api/access-control/lock", async (c) => {
+    const parsed = lockSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid lock payload" }, 400);
+    }
+    try {
+      await service.setWifiLock(parsed.data.locked);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to toggle Wi-Fi lock" }, 400);
+    }
+  });
+
+  app.get("/api/wifi", async (c) => {
+    try {
+      const wifi = await service.getWifiSettings();
+      return c.json(wifi);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to load Wi-Fi settings" }, 502);
+    }
+  });
+
+  app.put("/api/wifi/password", async (c) => {
+    const parsed = passwordSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid password" }, 400);
+    }
+    try {
+      await service.updateWifiPassword(parsed.data.password);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to update password" }, 400);
+    }
+  });
+
+  app.get("/api/blocked-sites", async (c) => {
+    try {
+      const data = await service.listBlockedSites();
+      return c.json(data);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to load blocked sites" }, 502);
+    }
+  });
+
+  app.post("/api/blocked-sites", async (c) => {
+    const parsed = blockedSiteSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid domain" }, 400);
+    }
+    try {
+      const data = await service.addBlockedSite(parsed.data.domain);
+      return c.json(data, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to block website" }, 400);
+    }
+  });
+
+  app.delete("/api/blocked-sites/:index", async (c) => {
+    const index = Number.parseInt(c.req.param("index"), 10);
+    if (!Number.isInteger(index) || index < 0) {
+      return c.json({ error: "Invalid rule index" }, 400);
+    }
+    try {
+      const data = await service.removeBlockedSite(index);
+      return c.json(data);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to unblock website" }, 400);
+    }
+  });
+
+  // Serve built PWA static bundle when available.
+  if (staticDir && fs.existsSync(staticDir)) {
+    const resolvedStatic = path.resolve(staticDir);
+    const mimeByExt: Record<string, string> = {
+      ".html": "text/html; charset=utf-8",
+      ".js": "application/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".png": "image/png",
+      ".ico": "image/x-icon",
+      ".webmanifest": "application/manifest+json; charset=utf-8",
+    };
+
+    app.get("*", (c) => {
+      const reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
+      const candidate = path.resolve(resolvedStatic, `.${reqPath}`);
+      if (!candidate.startsWith(resolvedStatic)) {
+        return c.text("Forbidden", 403);
+      }
+      const target =
+        fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+          ? candidate
+          : path.join(resolvedStatic, "index.html");
+      if (!fs.existsSync(target)) {
+        return c.text("Not Found", 404);
+      }
+      const ext = path.extname(target).toLowerCase();
+      return c.body(fs.readFileSync(target), 200, {
+        "Content-Type": mimeByExt[ext] ?? "application/octet-stream",
+      });
+    });
+  }
+
+  return app;
+}

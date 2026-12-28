@@ -1,0 +1,14 @@
+{
+  "name": "wifi-control",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe": "pnpm --filter @wifi-control/server probe",
+    "dev:server": "pnpm --filter @wifi-control/server dev",
+    "dev:web": "pnpm --filter @wifi-control/web dev",
+    "test": "pnpm --filter @wifi-control/server test",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r build"
+  }
+}

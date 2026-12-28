@@ -1,0 +1,25 @@
+{
+  "name": "@wifi-control/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe": "tsx --env-file=../.env src/probe.ts",
+    "dev": "tsx watch --env-file-if-exists=../.env src/index.ts",
+    "start": "node --no-warnings=ExperimentalWarning dist/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.8",
+    "hono": "^4.7.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}
