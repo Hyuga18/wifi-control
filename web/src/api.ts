@@ -136,6 +136,29 @@ export const api = {
     }),
   clearSpeedLimit: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, { method: "DELETE" }),
+  batchBlockDevices: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/block", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
+  batchUnblockDevices: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/unblock", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
+  batchSetSpeedLimit: (
+    macs: string[],
+    payload: { downloadKBps: number; uploadKBps: number } | { downloadMbps: number; uploadMbps: number },
+  ) =>
+    request<{ ok: true; count: number; overflowMacs: string[] }>("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      body: JSON.stringify({ macs, ...payload }),
+    }),
+  batchClearSpeedLimit: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/clear-speed-limit", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
   setWifiLock: (locked: boolean) =>
     request("/api/access-control/lock", {
       method: "PUT",
@@ -148,8 +171,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ domain }),
     }),
+  batchAddBlockedSites: (domains: string[]) =>
+    request<BlockedSitesView & { added: string[]; skipped: string[] }>("/api/blocked-sites/batch", {
+      method: "POST",
+      body: JSON.stringify({ domains }),
+    }),
   removeBlockedSite: (id: string) =>
     request<BlockedSitesView>(`/api/blocked-sites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  batchRemoveBlockedSites: (ids: string[]) =>
+    request<BlockedSitesView>("/api/blocked-sites/batch/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   setBlockedApp: (appId: string, blocked: boolean) =>
     request<BlockedSitesView>(`/api/blocked-apps/${encodeURIComponent(appId)}`, {
       method: "PUT",

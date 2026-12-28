@@ -282,4 +282,101 @@ describe("HTTP API & WifiService integration", () => {
     expect(delWww.status).toBe(200);
     expect((await delWww.json()).sites).toEqual([]);
   });
+
+  it("batch blocks/unblocks devices, batch limits speeds, and batch adds/deletes sites", async () => {
+    const { app, router } = setup();
+    await app.request("/api/dashboard");
+
+    // Batch speed limit on 2 devices at once (100 KB/s down / 50 KB/s up)
+    const batchLimit = await app.request("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        macs: ["AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:04"],
+        downloadKBps: 100,
+        uploadKBps: 50,
+      }),
+    });
+    expect(batchLimit.status).toBe(200);
+    expect((await router.getRateLimits()).rules.length).toBe(2);
+
+    // Batch block refuses if adminMac is included
+    const badBatchBlock = await app.request("/api/devices/batch/block", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:04"] }),
+    });
+    expect(badBatchBlock.status).toBe(400);
+
+    // Batch block & unblock non-admin devices
+    const batchBlock = await app.request("/api/devices/batch/block", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: ["AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:04"] }),
+    });
+    expect(batchBlock.status).toBe(200);
+    expect((await router.getAccessControl()).blacklist).toEqual([
+      "AA:BB:CC:DD:EE:03",
+      "AA:BB:CC:DD:EE:04",
+    ]);
+
+    const batchUnblock = await app.request("/api/devices/batch/unblock", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: ["AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:04"] }),
+    });
+    expect(batchUnblock.status).toBe(200);
+    expect((await router.getAccessControl()).blacklist).toEqual([]);
+
+    // Batch add & delete websites
+    const batchSites = await app.request("/api/blocked-sites/batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domains: ["facebook.com, youtube.com\ntiktok.com"] }),
+    });
+    expect(batchSites.status).toBe(201);
+    const sitesBody = await batchSites.json();
+    expect(sitesBody.added).toEqual(["facebook.com", "youtube.com"]);
+    expect(sitesBody.skipped).toEqual(["tiktok.com"]);
+
+    const batchDel = await app.request("/api/blocked-sites/batch/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: ["0", "2"] }),
+    });
+    expect(batchDel.status).toBe(200);
+    expect((await batchDel.json()).sites.map((s: { domain: string }) => s.domain)).toEqual(["facebook.com"]);
+
+    // Batch clear speed limits
+    const batchClear = await app.request("/api/devices/batch/clear-speed-limit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: ["AA:BB:CC:DD:EE:03", "AA:BB:CC:DD:EE:04"] }),
+    });
+    expect(batchClear.status).toBe(200);
+    expect((await router.getRateLimits()).rules).toEqual([]);
+
+    // Batch add sites rejects cleanly without partial writes when exceeding 10 router slots
+    const tooMany = Array.from({ length: 10 }, (_, i) => `overflow${i}.com`).join(",");
+    const overflowRes = await app.request("/api/blocked-sites/batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ domains: [tooMany] }),
+    });
+    expect(overflowRes.status).toBe(400);
+    expect((await router.getUrlFilters()).map((r) => r.domain)).toEqual(["facebook.com"]);
+
+    // Batch speed limit with one invalid MAC makes zero partial SQLite writes
+    const badMacRes = await app.request("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        macs: ["AA:BB:CC:DD:EE:03", "not-a-mac"],
+        downloadKBps: 100,
+        uploadKBps: 50,
+      }),
+    });
+    expect(badMacRes.status).toBe(400);
+    expect((await router.getRateLimits()).rules).toEqual([]);
+  });
 });

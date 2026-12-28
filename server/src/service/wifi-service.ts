@@ -6,13 +6,14 @@ import {
   kbpsToMbps,
   macTag,
   mbpsToKBps,
-  normalizeMac,
-  reconcileRateLimits,
-  removeFromMacList,
-  validateAddBlockedDomain,
-  validateBlockDevice,
-  validateSpeedKBps,
   normalizeBlockedDomain,
+  normalizeMac,
+  parseBatchDomains,
+  reconcileRateLimits,
+  removeManyFromMacList,
+  validateAddBlockedDomain,
+  validateBlockDevices,
+  validateSpeedKBps,
 } from "../domain/rules.js";
 import type {
   AclMode,
@@ -286,16 +287,20 @@ export class WifiService {
   }
 
   async blockDevice(mac: string): Promise<void> {
-    const normalized = normalizeMac(mac);
+    return this.blockDevices([mac]);
+  }
+
+  async blockDevices(macs: string[]): Promise<void> {
+    const normalized = Array.from(new Set(macs.map(normalizeMac)));
     const acl = await this.router.getAccessControl();
-    const nextBlacklist = validateBlockDevice(normalized, acl.blacklist, acl.adminMac);
+    const nextBlacklist = validateBlockDevices(normalized, acl.blacklist, acl.adminMac);
 
     if (acl.mode === "whitelist") {
-      const nextWhitelist = removeFromMacList(normalized, acl.whitelist);
+      const nextWhitelist = removeManyFromMacList(normalized, acl.whitelist);
       if (nextWhitelist.length === 0) {
         throw new Error("Cannot leave whitelist empty while Wi-Fi is locked");
       }
-      // Keep blacklist in sync so unlocking later does not silently unblock this device.
+      // Keep blacklist in sync so unlocking later does not silently unblock these devices.
       await this.router.setAccessControl("blacklist", nextBlacklist);
       await this.router.setAccessControl("whitelist", nextWhitelist);
       return;
@@ -305,13 +310,21 @@ export class WifiService {
   }
 
   async unblockDevice(mac: string): Promise<void> {
-    const normalized = normalizeMac(mac);
+    return this.unblockDevices([mac]);
+  }
+
+  async unblockDevices(macs: string[]): Promise<void> {
+    if (macs.length === 0) {
+      throw new Error("Select at least one device to unblock");
+    }
+    const normalized = Array.from(new Set(macs.map(normalizeMac)));
     const acl = await this.router.getAccessControl();
-    const nextBlacklist = removeFromMacList(normalized, acl.blacklist);
+    const nextBlacklist = removeManyFromMacList(normalized, acl.blacklist);
 
     if (acl.mode === "whitelist") {
-      const nextWhitelist = buildWhitelistForLock(acl.whitelist, [normalized], acl.adminMac);
-      if (acl.blacklist.includes(normalized)) {
+      const nextWhitelist = buildWhitelistForLock(acl.whitelist, normalized, acl.adminMac);
+      const hadAnyBlacklisted = normalized.some((m) => acl.blacklist.includes(m));
+      if (hadAnyBlacklisted) {
         if (nextBlacklist.length === 0) {
           await this.router.setAccessControl("off", [], { clearBlacklist: true });
         } else {
@@ -319,7 +332,9 @@ export class WifiService {
         }
       }
       await this.router.setAccessControl("whitelist", nextWhitelist);
-      this.store.markKnown(normalized, true);
+      for (const m of normalized) {
+        this.store.markKnown(m, true);
+      }
       return;
     }
 
@@ -364,25 +379,48 @@ export class WifiService {
       | { downloadKBps: number; uploadKBps: number }
       | { downloadMbps: number; uploadMbps: number },
   ): Promise<{ overflowMacs: string[] }> {
+    return this.setDevicesSpeedLimit([mac], input);
+  }
+
+  async setDevicesSpeedLimit(
+    macs: string[],
+    input:
+      | { downloadKBps: number; uploadKBps: number }
+      | { downloadMbps: number; uploadMbps: number },
+  ): Promise<{ overflowMacs: string[] }> {
+    if (macs.length === 0) {
+      throw new Error("Select at least one device to limit");
+    }
     const caps = await this.getCapabilities();
     if (!caps.rateLimit) {
       throw new Error("Rate limiting is not supported by your current router firmware or account level");
     }
 
-    const normalized = normalizeMac(mac);
+    const normalized = Array.from(new Set(macs.map(normalizeMac)));
     const downloadKBps =
       "downloadKBps" in input ? validateSpeedKBps(input.downloadKBps) : mbpsToKBps(input.downloadMbps);
     const uploadKBps =
       "uploadKBps" in input ? validateSpeedKBps(input.uploadKBps) : mbpsToKBps(input.uploadMbps);
 
-    this.store.setSpeedLimit(normalized, downloadKBps, uploadKBps);
-    this.store.markKnown(normalized, true);
+    for (const mac of normalized) {
+      this.store.setSpeedLimit(mac, downloadKBps, uploadKBps);
+      this.store.markKnown(mac, true);
+    }
     return this.reconcileSpeedLimits();
   }
 
   async clearDeviceSpeedLimit(mac: string): Promise<void> {
-    const normalized = normalizeMac(mac);
-    this.store.removeSpeedLimit(normalized);
+    return this.clearDevicesSpeedLimit([mac]);
+  }
+
+  async clearDevicesSpeedLimit(macs: string[]): Promise<void> {
+    if (macs.length === 0) {
+      throw new Error("Select at least one device");
+    }
+    const normalized = Array.from(new Set(macs.map(normalizeMac)));
+    for (const mac of normalized) {
+      this.store.removeSpeedLimit(mac);
+    }
     const caps = await this.getCapabilities();
     if (caps.rateLimit) {
       await this.reconcileSpeedLimits();
@@ -526,6 +564,7 @@ export class WifiService {
       }
       await this.nextdns.addToDenylist(domain);
       this.cachedNextDnsSites = null;
+      this.nextDnsRefreshInFlight = null;
       return this.listBlockedSites(true);
     }
 
@@ -535,25 +574,105 @@ export class WifiService {
     return this.listBlockedSites();
   }
 
-  async removeBlockedSite(id: string): Promise<BlockedSitesResponse> {
+  async addBlockedSites(
+    rawDomains: string[],
+  ): Promise<BlockedSitesResponse & { added: string[]; skipped: string[] }> {
+    const parsed = parseBatchDomains(rawDomains);
+
     if (this.nextdns) {
-      const cleaned = id.trim();
-      if (!cleaned || cleaned.length > 253 || /[\s/\\\x00-\x1f]/.test(cleaned)) {
-        throw new Error("Invalid NextDNS domain entry");
+      const existingSet = new Set(await this.nextdns.listDenylist());
+      const added: string[] = [];
+      const skipped: string[] = [];
+      let mutated = false;
+      try {
+        for (const domain of parsed) {
+          if (existingSet.has(domain)) {
+            skipped.push(domain);
+            continue;
+          }
+          mutated = true;
+          await this.nextdns.addToDenylist(domain);
+          existingSet.add(domain);
+          added.push(domain);
+        }
+      } finally {
+        if (mutated) {
+          this.cachedNextDnsSites = null;
+          this.nextDnsRefreshInFlight = null;
+        }
       }
-      await this.nextdns.removeFromDenylist(cleaned);
-      this.cachedNextDnsSites = null;
+      const state = await this.listBlockedSites(true);
+      return { ...state, added, skipped };
+    }
+
+    const existing = await this.router.getUrlFilters();
+    const existingSet = new Set(existing.map((r) => r.domain.toLowerCase()));
+    const toAdd = parsed.filter((d) => !existingSet.has(d));
+    const skipped = parsed.filter((d) => existingSet.has(d));
+
+    if (existing.length + toAdd.length > MAX_URL_FILTER_RULES) {
+      throw new Error(
+        `Cannot add ${toAdd.length} sites: only ${MAX_URL_FILTER_RULES - existing.length} of ${MAX_URL_FILTER_RULES} router slots left`,
+      );
+    }
+    for (const domain of toAdd) {
+      await this.router.addUrlFilter(domain);
+    }
+    const state = await this.listBlockedSites();
+    return { ...state, added: toAdd, skipped };
+  }
+
+  async removeBlockedSite(id: string): Promise<BlockedSitesResponse> {
+    return this.removeBlockedSites([id]);
+  }
+
+  async removeBlockedSites(ids: string[]): Promise<BlockedSitesResponse> {
+    if (ids.length === 0) {
+      throw new Error("Select at least one site to remove");
+    }
+
+    if (this.nextdns) {
+      const unique = Array.from(
+        new Set(
+          ids.map((raw) => {
+            const cleaned = raw.trim();
+            if (!cleaned || cleaned.length > 253 || /[\s/\\\x00-\x1f]/.test(cleaned)) {
+              throw new Error(`Invalid NextDNS domain entry: "${raw}"`);
+            }
+            return cleaned;
+          }),
+        ),
+      );
+      let mutated = false;
+      try {
+        for (const domain of unique) {
+          mutated = true;
+          await this.nextdns.removeFromDenylist(domain);
+        }
+      } finally {
+        if (mutated) {
+          this.cachedNextDnsSites = null;
+          this.nextDnsRefreshInFlight = null;
+        }
+      }
       return this.listBlockedSites(true);
     }
 
-    if (!/^\d+$/.test(id)) {
-      throw new Error("Invalid blocked site index");
-    }
-    const index = Number.parseInt(id, 10);
-    if (index < 0 || index >= MAX_URL_FILTER_RULES) {
-      throw new Error("Invalid blocked site index");
-    }
-    await this.router.deleteUrlFilters([index]);
+    const indexes = Array.from(
+      new Set(
+        ids.map((raw) => {
+          if (!/^\d+$/.test(raw)) {
+            throw new Error(`Invalid blocked site index: "${raw}"`);
+          }
+          const idx = Number.parseInt(raw, 10);
+          if (idx < 0 || idx >= MAX_URL_FILTER_RULES) {
+            throw new Error(`Invalid blocked site index: "${raw}"`);
+          }
+          return idx;
+        }),
+      ),
+    );
+    await this.router.deleteUrlFilters(indexes);
     return this.listBlockedSites();
   }
 
@@ -563,6 +682,7 @@ export class WifiService {
     }
     await this.nextdns.setAppBlocked(appId, blocked);
     this.cachedNextDnsSites = null;
+    this.nextDnsRefreshInFlight = null;
     return this.listBlockedSites(true);
   }
 }

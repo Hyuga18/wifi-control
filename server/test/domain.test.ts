@@ -8,12 +8,14 @@ import {
   mbpsToKBps,
   normalizeBlockedDomain,
   normalizeMac,
+  parseBatchDomains,
   parseMacList,
   parseRateLimitRule,
   parseUrlFilterList,
   reconcileRateLimits,
   validateAddBlockedDomain,
   validateBlockDevice,
+  validateBlockDevices,
   validateSpeedKBps,
 } from "../src/domain/rules.js";
 
@@ -249,5 +251,17 @@ describe("website blocking rules", () => {
       domain: `site${i}.com`,
     }));
     expect(() => validateAddBlockedDomain("extra.com", full)).toThrow(/10/);
+  });
+
+  it("parses multi-line/comma-separated batch domains and enforces batch anti-lockout", () => {
+    expect(parseBatchDomains(["https://www.TikTok.com/, facebook.com\nYOUTUBE.com tiktok.com"])).toEqual([
+      "tiktok.com",
+      "facebook.com",
+      "youtube.com",
+    ]);
+    expect(() => parseBatchDomains(["   ,  "])).toThrow(/at least one/i);
+    expect(() =>
+      validateBlockDevices(["11:22:33:44:55:66", "AA:AA:AA:AA:AA:AA"], [], "AA:AA:AA:AA:AA:AA"),
+    ).toThrow(/own device/i);
   });
 });

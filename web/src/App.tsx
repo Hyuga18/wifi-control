@@ -419,6 +419,73 @@ export function App() {
             onClearSpeed={(mac) =>
               runDeviceAction(mac, () => api.clearSpeedLimit(mac), "Speed cap removed")
             }
+            onBatchBlock={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchBlockDevices(macs);
+                showToast(`Blocked ${macs.length} ${macs.length === 1 ? "device" : "devices"}`);
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch block failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchUnblock={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchUnblockDevices(macs);
+                showToast(`Unblocked ${macs.length} ${macs.length === 1 ? "device" : "devices"}`);
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch unblock failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchSetSpeedKBps={async (macs, downKBps, upKBps) => {
+              setBusyGlobal(true);
+              try {
+                const res = await api.batchSetSpeedLimit(macs, {
+                  downloadKBps: downKBps,
+                  uploadKBps: upKBps,
+                });
+                if (res.overflowMacs.length > 0) {
+                  showToast("Saved, but all 10 router speed-limit slots are full", true);
+                } else {
+                  showToast(
+                    `Applied ${formatSpeedPair(downKBps, upKBps)} to ${macs.length} ${macs.length === 1 ? "device" : "devices"}`,
+                  );
+                }
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch speed limit failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchClearSpeed={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchClearSpeedLimit(macs);
+                showToast(
+                  `Removed speed caps from ${macs.length} ${macs.length === 1 ? "device" : "devices"}`,
+                );
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Failed to clear speed caps", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
           />
         )}
 
@@ -442,6 +509,25 @@ export function App() {
                 setBusyGlobal(false);
               }
             }}
+            onBatchAdd={async (rawInput) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.batchAddBlockedSites([rawInput]);
+                setSitesData(updated);
+                const msg =
+                  updated.added.length > 0
+                    ? `Blocked ${updated.added.length} ${updated.added.length === 1 ? "site" : "sites"}${updated.skipped.length > 0 ? ` (${updated.skipped.length} already blocked)` : ""}`
+                    : "All entered sites were already blocked";
+                showToast(msg);
+                void refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch block failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
             onRemove={async (id) => {
               setBusyGlobal(true);
               try {
@@ -451,6 +537,21 @@ export function App() {
                 void refreshDashboard(true);
               } catch (err) {
                 showToast(err instanceof Error ? err.message : "Failed to remove site", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchRemove={async (ids) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.batchRemoveBlockedSites(ids);
+                setSitesData(updated);
+                showToast(`Unblocked ${ids.length} ${ids.length === 1 ? "site" : "sites"}`);
+                void refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch remove failed", true);
+                return false;
               } finally {
                 setBusyGlobal(false);
               }

@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from "react";
-import { Gauge, Pencil, ShieldBan, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { CheckSquare, Gauge, Pencil, Search, ShieldBan, ShieldCheck, Square } from "lucide-react";
 import type { DashboardView, DeviceView } from "../api";
+
+type FilterKind = "all" | "online" | "new" | "limited" | "blocked";
 
 const SPEED_PRESETS = [
   { label: "Unlimited", downKBps: null, upKBps: null },
@@ -30,6 +32,30 @@ export function formatSpeedPair(downKBps: number, upKBps: number): string {
   return `${downMbps}↓ / ${upMbps}↑ Mbps`;
 }
 
+function convertDraftUnit(
+  currentUnit: SpeedUnit,
+  nextUnit: SpeedUnit,
+  downDraft: string,
+  upDraft: string,
+): { down: string; up: string } {
+  if (currentUnit === nextUnit) return { down: downDraft, up: upDraft };
+  const dVal = Number(downDraft);
+  const uVal = Number(upDraft);
+  if (!Number.isFinite(dVal) || dVal <= 0 || !Number.isFinite(uVal) || uVal <= 0) {
+    return { down: downDraft, up: upDraft };
+  }
+  if (nextUnit === "Mbps") {
+    return {
+      down: String(Math.round((dVal / 125) * 100) / 100),
+      up: String(Math.round((uVal / 125) * 100) / 100),
+    };
+  }
+  return {
+    down: String(Math.max(1, Math.round(dVal * 125))),
+    up: String(Math.max(1, Math.round(uVal * 125))),
+  };
+}
+
 interface Props {
   dashboard: DashboardView;
   busyMac: string | null;
@@ -41,6 +67,10 @@ interface Props {
   onUnblock: (mac: string) => Promise<boolean>;
   onSetSpeedKBps: (mac: string, downKBps: number, upKBps: number) => Promise<boolean>;
   onClearSpeed: (mac: string) => Promise<boolean>;
+  onBatchBlock: (macs: string[]) => Promise<boolean>;
+  onBatchUnblock: (macs: string[]) => Promise<boolean>;
+  onBatchSetSpeedKBps: (macs: string[], downKBps: number, upKBps: number) => Promise<boolean>;
+  onBatchClearSpeed: (macs: string[]) => Promise<boolean>;
 }
 
 export function DevicesView({
@@ -54,12 +84,96 @@ export function DevicesView({
   onUnblock,
   onSetSpeedKBps,
   onClearSpeed,
+  onBatchBlock,
+  onBatchUnblock,
+  onBatchSetSpeedKBps,
+  onBatchClearSpeed,
 }: Props) {
   const [expanded, setExpanded] = useState<{ mac: string; mode: "limit" | "rename" } | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState("");
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>("KB/s");
   const [downDraft, setDownDraft] = useState("100");
   const [upDraft, setUpDraft] = useState("50");
+
+  const [filterKind, setFilterKind] = useState<FilterKind>("all");
+  const [query, setQuery] = useState("");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedMacs, setSelectedMacs] = useState<string[]>([]);
+  const [batchLimitOpen, setBatchLimitOpen] = useState(false);
+  const [batchUnit, setBatchUnit] = useState<SpeedUnit>("KB/s");
+  const [batchDown, setBatchDown] = useState("100");
+  const [batchUp, setBatchUp] = useState("50");
+
+  const allDevices = useMemo(
+    () => [...dashboard.online, ...dashboard.offline],
+    [dashboard.online, dashboard.offline],
+  );
+
+  // Drop selected MACs that no longer exist after refresh.
+  useEffect(() => {
+    const valid = new Set(allDevices.map((d) => d.mac));
+    setSelectedMacs((prev) => prev.filter((m) => valid.has(m)));
+  }, [allDevices]);
+
+  const matchesFilter = (d: DeviceView): boolean => {
+    if (filterKind === "online" && !d.online) return false;
+    if (filterKind === "new" && (!d.online || d.known || d.blocked)) return false;
+    if (filterKind === "limited" && !d.speedLimit) return false;
+    if (filterKind === "blocked" && !d.blocked) return false;
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      d.name.toLowerCase().includes(q) ||
+      d.hostname.toLowerCase().includes(q) ||
+      d.ip.toLowerCase().includes(q) ||
+      d.mac.toLowerCase().includes(q)
+    );
+  };
+
+  const filteredOnline = dashboard.online.filter(matchesFilter);
+  const filteredOffline = dashboard.offline.filter(matchesFilter);
+  const visibleDevices = [...filteredOnline, ...filteredOffline];
+  const visibleMacKey = visibleDevices.map((d) => d.mac).join(",");
+
+  // Keep selection strictly scoped to currently visible devices so hidden items are never mutated.
+  useEffect(() => {
+    const visibleSet = new Set(visibleMacKey ? visibleMacKey.split(",") : []);
+    setSelectedMacs((prev) => {
+      const next = prev.filter((m) => visibleSet.has(m));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleMacKey]);
+  const selectedSet = new Set(selectedMacs);
+  const selectedDevices = allDevices.filter((d) => selectedSet.has(d.mac));
+  const selectedIncludesAdmin = selectedDevices.some((d) => d.isAdmin);
+  const selectedHasBlocked = selectedDevices.some((d) => d.blocked);
+  const selectedHasLimited = selectedDevices.some((d) => Boolean(d.speedLimit));
+
+  const toggleSelected = (mac: string) => {
+    setSelectedMacs((prev) => (prev.includes(mac) ? prev.filter((m) => m !== mac) : [...prev, mac]));
+  };
+
+  const selectAllVisibleNonAdmin = () => {
+    setSelectedMacs(visibleDevices.filter((d) => !d.isAdmin).map((d) => d.mac));
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedMacs([]);
+    setBatchLimitOpen(false);
+  };
+
+  const handleBatchCustomSpeed = async (e: FormEvent) => {
+    e.preventDefault();
+    const down = Number(batchDown);
+    const up = Number(batchUp);
+    if (!Number.isFinite(down) || !Number.isFinite(up) || down <= 0 || up <= 0) return;
+    const downKBps = batchUnit === "KB/s" ? Math.round(down) : Math.max(1, Math.round(down * 125));
+    const upKBps = batchUnit === "KB/s" ? Math.round(up) : Math.max(1, Math.round(up * 125));
+    if (await onBatchSetSpeedKBps(selectedMacs, downKBps, upKBps)) {
+      exitSelectMode();
+    }
+  };
 
   const toggleDrawer = (device: DeviceView, mode: "limit" | "rename") => {
     if (expanded?.mac === device.mac && expanded.mode === mode) {
@@ -114,24 +228,35 @@ export function DevicesView({
     return (
       <div className="device-item" key={d.mac}>
         <div className="device-row">
-          <div className="device-info">
-            <div className="device-name-line">
-              <span className="device-name">{d.name}</span>
-              {!d.known && d.online && <span className="tag new">New device</span>}
-              {d.isAdmin && <span className="tag admin">This Mac</span>}
-              {d.blocked && <span className="tag blocked">Blocked</span>}
-              {d.speedLimit && (
-                <span className={`tag ${d.speedLimit.enforced || !d.online ? "capped" : "pending"}`}>
-                  {formatSpeedPair(d.speedLimit.downloadKBps, d.speedLimit.uploadKBps)}
-                  {d.online && !d.speedLimit.enforced ? " · syncing" : ""}
-                </span>
-              )}
-            </div>
-            <div className="device-sub">
-              <span className="mono">{d.ip || "No IP"}</span>
-              <span aria-hidden="true">·</span>
-              <span className="mono">{d.mac}</span>
-              {d.connection === "lan" && <span>· Wired LAN</span>}
+          <div className="device-row-select">
+            {selectMode && (
+              <input
+                type="checkbox"
+                className="row-check"
+                checked={selectedSet.has(d.mac)}
+                aria-label={`Select ${d.name}`}
+                onChange={() => toggleSelected(d.mac)}
+              />
+            )}
+            <div className="device-info">
+              <div className="device-name-line">
+                <span className="device-name">{d.name}</span>
+                {!d.known && d.online && <span className="tag new">New device</span>}
+                {d.isAdmin && <span className="tag admin">This Mac</span>}
+                {d.blocked && <span className="tag blocked">Blocked</span>}
+                {d.speedLimit && (
+                  <span className={`tag ${d.speedLimit.enforced || !d.online ? "capped" : "pending"}`}>
+                    {formatSpeedPair(d.speedLimit.downloadKBps, d.speedLimit.uploadKBps)}
+                    {d.online && !d.speedLimit.enforced ? " · syncing" : ""}
+                  </span>
+                )}
+              </div>
+              <div className="device-sub">
+                <span className="mono">{d.ip || "No IP"}</span>
+                <span aria-hidden="true">·</span>
+                <span className="mono">{d.mac}</span>
+                {d.connection === "lan" && <span>· Wired LAN</span>}
+              </div>
             </div>
           </div>
 
@@ -236,18 +361,9 @@ export function DevicesView({
                       className="preset-btn"
                       aria-pressed={speedUnit === unit}
                       onClick={() => {
-                        if (speedUnit === unit) return;
-                        const dVal = Number(downDraft);
-                        const uVal = Number(upDraft);
-                        if (Number.isFinite(dVal) && dVal > 0 && Number.isFinite(uVal) && uVal > 0) {
-                          if (unit === "Mbps") {
-                            setDownDraft(String(Math.round((dVal / 125) * 100) / 100));
-                            setUpDraft(String(Math.round((uVal / 125) * 100) / 100));
-                          } else {
-                            setDownDraft(String(Math.max(1, Math.round(dVal * 125))));
-                            setUpDraft(String(Math.max(1, Math.round(uVal * 125))));
-                          }
-                        }
+                        const converted = convertDraftUnit(speedUnit, unit, downDraft, upDraft);
+                        setDownDraft(converted.down);
+                        setUpDraft(converted.up);
                         setSpeedUnit(unit);
                       }}
                     >
@@ -325,6 +441,13 @@ export function DevicesView({
   };
 
   const newDevices = dashboard.online.filter((d) => !d.known && !d.blocked);
+  const counts = {
+    all: allDevices.length,
+    online: dashboard.online.length,
+    new: newDevices.length,
+    limited: allDevices.filter((d) => Boolean(d.speedLimit)).length,
+    blocked: allDevices.filter((d) => d.blocked).length,
+  };
 
   return (
     <>
@@ -351,26 +474,236 @@ export function DevicesView({
         </div>
       )}
 
+      <div className="filter-toolbar">
+        <div className="filter-top">
+          <div className="search-wrap">
+            <Search size={15} className="search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Filter devices by name, IP, or MAC"
+              className="input search-input"
+              placeholder="Filter name, IP, or MAC…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className={`btn ${selectMode ? "active" : ""}`}
+            aria-pressed={selectMode}
+            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+          >
+            {selectMode ? (
+              <CheckSquare size={15} aria-hidden="true" />
+            ) : (
+              <Square size={15} aria-hidden="true" />
+            )}
+            <span>{selectMode ? "Done" : "Select"}</span>
+          </button>
+        </div>
+
+        <div className="preset-row" role="group" aria-label="Filter devices by status">
+          {(
+            [
+              ["all", `All (${counts.all})`],
+              ["online", `Online (${counts.online})`],
+              ["new", `New (${counts.new})`],
+              ["limited", `Limited (${counts.limited})`],
+              ["blocked", `Blocked (${counts.blocked})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="preset-btn"
+              aria-pressed={filterKind === id}
+              onClick={() => setFilterKind(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {selectMode && (
+        <div className="batch-bar" role="region" aria-label="Batch device actions">
+          <div className="batch-bar-row">
+            <span style={{ fontWeight: 600, fontSize: "0.875rem" }}>
+              {selectedMacs.length} selected
+            </span>
+            <div className="row-actions" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busyGlobal || visibleDevices.every((d) => d.isAdmin)}
+                onClick={selectAllVisibleNonAdmin}
+              >
+                Select others ({visibleDevices.filter((d) => !d.isAdmin).length})
+              </button>
+              {selectedMacs.length > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyGlobal}
+                  onClick={() => {
+                    setSelectedMacs([]);
+                    setBatchLimitOpen(false);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {selectedMacs.length > 0 && (
+            <div className="row-actions" style={{ flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className={`btn ${batchLimitOpen ? "active" : ""}`}
+                disabled={busyGlobal || !dashboard.capabilities.rateLimit}
+                onClick={() => setBatchLimitOpen((v) => !v)}
+              >
+                <Gauge size={15} aria-hidden="true" />
+                <span>Limit selected</span>
+              </button>
+              {selectedHasLimited && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyGlobal}
+                  onClick={async () => {
+                    if (await onBatchClearSpeed(selectedMacs)) exitSelectMode();
+                  }}
+                >
+                  Remove caps
+                </button>
+              )}
+              {selectedHasBlocked && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyGlobal}
+                  onClick={async () => {
+                    if (await onBatchUnblock(selectedMacs)) exitSelectMode();
+                  }}
+                >
+                  <ShieldCheck size={15} aria-hidden="true" />
+                  <span>Unblock</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn danger"
+                disabled={busyGlobal || selectedIncludesAdmin}
+                title={selectedIncludesAdmin ? "Deselect This Mac to batch block" : "Block selected devices"}
+                onClick={async () => {
+                  if (await onBatchBlock(selectedMacs)) exitSelectMode();
+                }}
+              >
+                <ShieldBan size={15} aria-hidden="true" />
+                <span>Block ({selectedMacs.length})</span>
+              </button>
+            </div>
+          )}
+
+          {batchLimitOpen && selectedMacs.length > 0 && (
+            <div className="drawer-grid" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+              <div className="preset-row">
+                {SPEED_PRESETS.filter((p) => p.downKBps !== null).map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    className="preset-btn"
+                    disabled={busyGlobal}
+                    onClick={async () => {
+                      if (
+                        p.downKBps !== null &&
+                        p.upKBps !== null &&
+                        (await onBatchSetSpeedKBps(selectedMacs, p.downKBps, p.upKBps))
+                      ) {
+                        exitSelectMode();
+                      }
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <form className="inline-form" onSubmit={(e) => void handleBatchCustomSpeed(e)}>
+                <div className="preset-row" role="group" aria-label="Batch speed unit">
+                  {(["KB/s", "Mbps"] as const).map((unit) => (
+                    <button
+                      key={unit}
+                      type="button"
+                      className="preset-btn"
+                      aria-pressed={batchUnit === unit}
+                      onClick={() => {
+                        const converted = convertDraftUnit(batchUnit, unit, batchDown, batchUp);
+                        setBatchDown(converted.down);
+                        setBatchUp(converted.up);
+                        setBatchUnit(unit);
+                      }}
+                    >
+                      {unit}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  aria-label={`Batch download ${batchUnit}`}
+                  className="input input-sm"
+                  type="number"
+                  step={batchUnit === "KB/s" ? "1" : "any"}
+                  min={batchUnit === "KB/s" ? "1" : "0.01"}
+                  max={batchUnit === "KB/s" ? "1000000" : "1000"}
+                  value={batchDown}
+                  onChange={(e) => setBatchDown(e.target.value)}
+                  required
+                />
+                <input
+                  aria-label={`Batch upload ${batchUnit}`}
+                  className="input input-sm"
+                  type="number"
+                  step={batchUnit === "KB/s" ? "1" : "any"}
+                  min={batchUnit === "KB/s" ? "1" : "0.01"}
+                  max={batchUnit === "KB/s" ? "1000000" : "1000"}
+                  value={batchUp}
+                  onChange={(e) => setBatchUp(e.target.value)}
+                  required
+                />
+                <button type="submit" className="btn primary" disabled={busyGlobal}>
+                  Apply to {selectedMacs.length}
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="section-head">
-        <h2>Connected now ({dashboard.online.length})</h2>
+        <h2>Connected now ({filteredOnline.length})</h2>
         <span className="section-note">Auto-syncs DHCP IPs every 20s</span>
       </div>
 
-      {dashboard.online.length === 0 ? (
+      {filteredOnline.length === 0 ? (
         <div className="surface-block">
-          <span className="section-note">No connected devices reported by the modem yet.</span>
+          <span className="section-note">
+            {dashboard.online.length === 0
+              ? "No connected devices reported by the modem yet."
+              : "No connected devices match the current filter."}
+          </span>
         </div>
       ) : (
-        <div className="device-list">{dashboard.online.map(renderDeviceRow)}</div>
+        <div className="device-list">{filteredOnline.map(renderDeviceRow)}</div>
       )}
 
-      {dashboard.offline.length > 0 && (
+      {filteredOffline.length > 0 && (
         <>
           <div className="section-head">
-            <h2>Offline and blocked ({dashboard.offline.length})</h2>
+            <h2>Offline and blocked ({filteredOffline.length})</h2>
             <span className="section-note">Saved locally in SQLite</span>
           </div>
-          <div className="device-list">{dashboard.offline.map(renderDeviceRow)}</div>
+          <div className="device-list">{filteredOffline.map(renderDeviceRow)}</div>
         </>
       )}
     </>

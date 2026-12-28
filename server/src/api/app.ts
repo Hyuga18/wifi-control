@@ -69,6 +69,31 @@ const blockedAppSchema = z.object({
   blocked: z.boolean(),
 });
 
+const batchMacsSchema = z.object({
+  macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
+});
+
+const batchSpeedLimitSchema = z.union([
+  z.object({
+    macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
+    downloadKBps: z.number().min(1).max(1_000_000),
+    uploadKBps: z.number().min(1).max(1_000_000),
+  }),
+  z.object({
+    macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
+    downloadMbps: z.number().positive().max(1000),
+    uploadMbps: z.number().positive().max(1000),
+  }),
+]);
+
+const batchBlockedSitesSchema = z.object({
+  domains: z.array(z.string().min(1).max(2000)).min(1).max(50),
+});
+
+const batchDeleteSitesSchema = z.object({
+  ids: z.array(z.string().min(1).max(253)).min(1).max(50),
+});
+
 export interface AppOptions {
   service: WifiService;
   appPin?: string;
@@ -185,6 +210,60 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
     return c.json(data);
   });
 
+  // Register batch device routes before :mac parameterized routes.
+  app.post("/api/devices/batch/block", async (c) => {
+    const parsed = batchMacsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch request" }, 400);
+    }
+    try {
+      await service.blockDevices(parsed.data.macs);
+      return c.json({ ok: true, count: parsed.data.macs.length });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to block devices" }, 400);
+    }
+  });
+
+  app.post("/api/devices/batch/unblock", async (c) => {
+    const parsed = batchMacsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch request" }, 400);
+    }
+    try {
+      await service.unblockDevices(parsed.data.macs);
+      return c.json({ ok: true, count: parsed.data.macs.length });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to unblock devices" }, 400);
+    }
+  });
+
+  app.put("/api/devices/batch/speed-limit", async (c) => {
+    const parsed = batchSpeedLimitSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch speed limit" }, 400);
+    }
+    try {
+      const { macs, ...speed } = parsed.data;
+      const result = await service.setDevicesSpeedLimit(macs, speed);
+      return c.json({ ok: true, count: macs.length, ...result });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to set batch speed limits" }, 400);
+    }
+  });
+
+  app.post("/api/devices/batch/clear-speed-limit", async (c) => {
+    const parsed = batchMacsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch request" }, 400);
+    }
+    try {
+      await service.clearDevicesSpeedLimit(parsed.data.macs);
+      return c.json({ ok: true, count: parsed.data.macs.length });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to clear batch speed limits" }, 400);
+    }
+  });
+
   app.patch("/api/devices/:mac", async (c) => {
     const parsed = renameSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
@@ -299,6 +378,32 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
       return c.json(data, 201);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to block website" }, 400);
+    }
+  });
+
+  app.post("/api/blocked-sites/batch", async (c) => {
+    const parsed = batchBlockedSitesSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch domains" }, 400);
+    }
+    try {
+      const data = await service.addBlockedSites(parsed.data.domains);
+      return c.json(data, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to block websites" }, 400);
+    }
+  });
+
+  app.post("/api/blocked-sites/batch/delete", async (c) => {
+    const parsed = batchDeleteSitesSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch delete request" }, 400);
+    }
+    try {
+      const data = await service.removeBlockedSites(parsed.data.ids);
+      return c.json(data);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to remove websites" }, 400);
     }
   });
 

@@ -8,6 +8,7 @@ import type {
 export const MAX_MAC_FILTER_RULES = 10;
 export const MAX_RATE_LIMIT_RULES = 10;
 export const MAX_URL_FILTER_RULES = 10;
+export const MAX_BATCH_DOMAINS = 50;
 export const MIN_SPEED_KBPS = 1;
 export const MAX_SPEED_KBPS = 1_000_000;
 export const MANAGED_COMMENT_PREFIX = "wc:";
@@ -105,27 +106,41 @@ export function validateBlockDevice(
   currentBlacklist: string[],
   adminMac: string | null,
 ): string[] {
-  const normalizedTarget = normalizeMac(targetMac);
+  return validateBlockDevices([targetMac], currentBlacklist, adminMac);
+}
+
+export function validateBlockDevices(
+  targetMacs: string[],
+  currentBlacklist: string[],
+  adminMac: string | null,
+): string[] {
+  if (targetMacs.length === 0) {
+    throw new Error("Select at least one device to block");
+  }
   const normalizedAdmin = tryNormalizeMac(adminMac);
-
-  if (normalizedAdmin && normalizedTarget === normalizedAdmin) {
-    throw new Error("Refusing to block your own device so you don't lock yourself out");
-  }
-
   const next = new Set(currentBlacklist.map(normalizeMac));
-  if (next.has(normalizedTarget)) {
-    return Array.from(next);
+
+  for (const raw of targetMacs) {
+    const normalizedTarget = normalizeMac(raw);
+    if (normalizedAdmin && normalizedTarget === normalizedAdmin) {
+      throw new Error("Refusing to block your own device so you don't lock yourself out");
+    }
+    next.add(normalizedTarget);
   }
-  if (next.size >= MAX_MAC_FILTER_RULES) {
-    throw new Error(`Router blacklist is full (${MAX_MAC_FILTER_RULES} devices max)`);
+
+  if (next.size > MAX_MAC_FILTER_RULES) {
+    throw new Error(`Router blacklist limit exceeded (${next.size}/${MAX_MAC_FILTER_RULES} max)`);
   }
-  next.add(normalizedTarget);
   return Array.from(next);
 }
 
 export function removeFromMacList(targetMac: string, currentList: string[]): string[] {
-  const normalizedTarget = normalizeMac(targetMac);
-  return currentList.map(normalizeMac).filter((m) => m !== normalizedTarget);
+  return removeManyFromMacList([targetMac], currentList);
+}
+
+export function removeManyFromMacList(targetMacs: string[], currentList: string[]): string[] {
+  const drop = new Set(targetMacs.map(normalizeMac));
+  return currentList.map(normalizeMac).filter((m) => !drop.has(m));
 }
 
 export function buildWhitelistForLock(
@@ -283,4 +298,27 @@ export function validateAddBlockedDomain(raw: string, existing: UrlFilterRule[])
     throw new Error(`Website blocklist is full (${MAX_URL_FILTER_RULES} sites max)`);
   }
   return domain;
+}
+
+export function parseBatchDomains(rawList: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of rawList) {
+    for (const token of entry.split(/[\s,;]+/)) {
+      const trimmed = token.trim();
+      if (!trimmed) continue;
+      const domain = normalizeBlockedDomain(trimmed);
+      if (!seen.has(domain)) {
+        seen.add(domain);
+        result.push(domain);
+        if (result.length > MAX_BATCH_DOMAINS) {
+          throw new Error(`Too many domains in one batch (${MAX_BATCH_DOMAINS} max)`);
+        }
+      }
+    }
+  }
+  if (result.length === 0) {
+    throw new Error("Enter at least one valid website domain");
+  }
+  return result;
 }

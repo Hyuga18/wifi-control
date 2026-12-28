@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Globe, Plus, ShieldBan, Trash2 } from "lucide-react";
 import type { BlockedSitesView } from "../api";
 
@@ -9,12 +9,24 @@ interface Props {
   loading: boolean;
   busy: boolean;
   onAdd: (domain: string) => Promise<boolean>;
+  onBatchAdd: (rawInput: string) => Promise<boolean>;
   onRemove: (id: string) => Promise<void>;
+  onBatchRemove: (ids: string[]) => Promise<boolean>;
   onToggleApp: (appId: string, blocked: boolean, label: string) => Promise<void>;
 }
 
-export function SitesView({ data, loading, busy, onAdd, onRemove, onToggleApp }: Props) {
+export function SitesView({
+  data,
+  loading,
+  busy,
+  onAdd,
+  onBatchAdd,
+  onRemove,
+  onBatchRemove,
+  onToggleApp,
+}: Props) {
   const [input, setInput] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const sites = data?.sites ?? [];
   const apps = data?.apps ?? [];
   const provider = data?.provider ?? null;
@@ -22,13 +34,24 @@ export function SitesView({ data, loading, busy, onAdd, onRemove, onToggleApp }:
   const existingSet = new Set(sites.map((s) => s.domain.toLowerCase()));
   const atLimit = maxSlots !== null && sites.length >= maxSlots;
 
+  useEffect(() => {
+    const valid = new Set(sites.map((s) => s.id));
+    setSelectedIds((prev) => prev.filter((id) => valid.has(id)));
+  }, [sites]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleaned = input.trim();
     if (!cleaned) return;
-    if (await onAdd(cleaned)) {
+    const isMulti = /[\s,;]+/.test(cleaned);
+    const ok = isMulti ? await onBatchAdd(cleaned) : await onAdd(cleaned);
+    if (ok) {
       setInput("");
     }
+  };
+
+  const toggleSiteSelection = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   if (loading && !data) {
@@ -94,47 +117,76 @@ export function SitesView({ data, loading, busy, onAdd, onRemove, onToggleApp }:
           </span>
         </div>
 
-        <form className="inline-form" style={{ marginTop: 12 }} onSubmit={(e) => void handleSubmit(e)}>
-          <input
-            aria-label="Website domain to block"
-            className="input input-grow"
-            placeholder="example.com or paste any URL"
+        <form style={{ marginTop: 12 }} onSubmit={(e) => void handleSubmit(e)}>
+          <textarea
+            aria-label="Website domains to block (one or multiple)"
+            className="textarea"
+            rows={2}
+            maxLength={2000}
+            placeholder="tiktok.com, facebook.com (paste one or many domains separated by comma or newline)"
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={busy || atLimit}
             required
           />
-          <button type="submit" className="btn primary" disabled={busy || atLimit}>
-            <Plus size={15} aria-hidden="true" />
-            <span>Block site</span>
-          </button>
-        </form>
-
-        <div className="preset-row" style={{ marginTop: 10 }}>
-          {QUICK_SITES.map((domain) => (
-            <button
-              key={domain}
-              type="button"
-              className="preset-btn"
-              disabled={busy || atLimit || existingSet.has(domain)}
-              onClick={() => void onAdd(domain)}
-            >
-              + {domain}
+          <div className="inline-form" style={{ marginTop: 8, justifyContent: "space-between" }}>
+            <div className="preset-row">
+              {QUICK_SITES.map((domain) => (
+                <button
+                  key={domain}
+                  type="button"
+                  className="preset-btn"
+                  disabled={busy || atLimit || existingSet.has(domain)}
+                  onClick={() => void onAdd(domain)}
+                >
+                  + {domain}
+                </button>
+              ))}
+            </div>
+            <button type="submit" className="btn primary" disabled={busy || atLimit}>
+              <Plus size={15} aria-hidden="true" />
+              <span>Block {/[,\s;]+/.test(input.trim()) ? "sites" : "site"}</span>
             </button>
-          ))}
-        </div>
+          </div>
+        </form>
       </div>
 
       <div className="section-head">
         <h2>Active website blocks ({sites.length})</h2>
+        {sites.length > 0 && (
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() =>
+                setSelectedIds(
+                  selectedIds.length === sites.length ? [] : sites.map((s) => s.id),
+                )
+              }
+            >
+              {selectedIds.length === sites.length ? "Clear selection" : "Select all"}
+            </button>
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                className="btn danger"
+                disabled={busy}
+                onClick={async () => {
+                  if (await onBatchRemove(selectedIds)) {
+                    setSelectedIds([]);
+                  }
+                }}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>Remove ({selectedIds.length})</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {loading && !data ? (
-        <div className="device-list">
-          <div className="skeleton-row" />
-          <div className="skeleton-row" />
-        </div>
-      ) : sites.length === 0 ? (
+      {sites.length === 0 ? (
         <div className="surface-block">
           <span className="section-note">No custom websites are blocked right now.</span>
         </div>
@@ -143,10 +195,19 @@ export function SitesView({ data, loading, busy, onAdd, onRemove, onToggleApp }:
           {sites.map((site) => (
             <div className="device-item" key={`${site.id}-${site.domain}`}>
               <div className="device-row">
-                <div className="device-info">
-                  <div className="device-name-line">
-                    <Globe size={15} aria-hidden="true" />
-                    <span className="device-name mono">{site.domain}</span>
+                <div className="device-row-select">
+                  <input
+                    type="checkbox"
+                    className="row-check"
+                    checked={selectedIds.includes(site.id)}
+                    aria-label={`Select ${site.domain}`}
+                    onChange={() => toggleSiteSelection(site.id)}
+                  />
+                  <div className="device-info">
+                    <div className="device-name-line">
+                      <Globe size={15} aria-hidden="true" />
+                      <span className="device-name mono">{site.domain}</span>
+                    </div>
                   </div>
                 </div>
                 <div className="row-actions">
