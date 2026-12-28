@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/api/app.js";
 import { DeviceStore } from "../src/db/store.js";
 import { MockRouterAdapter } from "../src/router/mock-router.js";
+import { NextDnsClient } from "../src/router/nextdns.js";
 import { WifiService } from "../src/service/wifi-service.js";
 
 describe("HTTP API & WifiService integration", () => {
@@ -129,7 +130,8 @@ describe("HTTP API & WifiService integration", () => {
     const { app } = setup();
 
     const initial = await (await app.request("/api/blocked-sites")).json();
-    expect(initial.sites).toEqual([{ index: 0, domain: "tiktok.com" }]);
+    expect(initial.provider).toBe("router");
+    expect(initial.sites).toEqual([{ id: "0", domain: "tiktok.com" }]);
 
     const added = await app.request("/api/blocked-sites", {
       method: "POST",
@@ -150,7 +152,7 @@ describe("HTTP API & WifiService integration", () => {
     const removed = await app.request("/api/blocked-sites/0", { method: "DELETE" });
     expect(removed.status).toBe(200);
     const afterDel = await removed.json();
-    expect(afterDel.sites).toEqual([{ index: 0, domain: "facebook.com" }]);
+    expect(afterDel.sites).toEqual([{ id: "0", domain: "facebook.com" }]);
   });
 
   it("clears blacklist cleanly when unblocking the last device and preserves blocks across lock toggles", async () => {
@@ -213,5 +215,71 @@ describe("HTTP API & WifiService integration", () => {
 
     const authed = await app.request("/api/dashboard", { headers: { cookie: cookiePair } });
     expect(authed.status).toBe(200);
+  });
+
+  it("supports NextDNS app blocking and www.* domain removal, and rejects app blocks when NextDNS is off", async () => {
+    const { app: routerOnlyApp } = setup();
+    const noNextDns = await routerOnlyApp.request("/api/blocked-apps/tiktok", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ blocked: true }),
+    });
+    expect(noNextDns.status).toBe(400);
+
+    const denylist = new Set<string>(["www.tiktok.com"]);
+    const services = new Set<string>();
+    const nextdns = new NextDnsClient({
+      apiKey: "k",
+      profileId: "abc123",
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.endsWith("/denylist") && method === "GET") {
+          return new Response(
+            JSON.stringify({ data: Array.from(denylist).map((id) => ({ id, active: true })) }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/denylist") && method === "POST") {
+          denylist.add((JSON.parse(String(init?.body ?? "{}")) as { id: string }).id);
+          return new Response(null, { status: 204 });
+        }
+        if (url.includes("/denylist/") && method === "DELETE") {
+          denylist.delete(decodeURIComponent(url.split("/denylist/")[1] ?? ""));
+          return new Response(null, { status: 204 });
+        }
+        if (url.endsWith("/parentalControl/services") && method === "GET") {
+          return new Response(
+            JSON.stringify({ data: Array.from(services).map((id) => ({ id, active: true })) }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/parentalControl/services") && method === "POST") {
+          services.add((JSON.parse(String(init?.body ?? "{}")) as { id: string }).id);
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 204 });
+      }) as typeof fetch,
+    });
+
+    const store = new DeviceStore(":memory:");
+    stores.push(store);
+    const service = new WifiService(new MockRouterAdapter(), store, nextdns);
+    const app = createApp({ service });
+
+    const toggle = await app.request("/api/blocked-apps/tiktok", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ blocked: true }),
+    });
+    expect(toggle.status).toBe(200);
+    const toggledBody = await toggle.json();
+    expect(toggledBody.provider).toBe("nextdns");
+    expect(toggledBody.apps.find((a: { id: string }) => a.id === "tiktok").blocked).toBe(true);
+
+    // Deleting an existing www.* denylist entry must preserve www. and remove it cleanly.
+    const delWww = await app.request("/api/blocked-sites/www.tiktok.com", { method: "DELETE" });
+    expect(delWww.status).toBe(200);
+    expect((await delWww.json()).sites).toEqual([]);
   });
 });

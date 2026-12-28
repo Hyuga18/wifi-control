@@ -52,9 +52,18 @@ export interface DashboardView {
   syncedAt: string;
 }
 
+export interface BlockedAppItem {
+  id: string;
+  name: string;
+  blocked: boolean;
+}
+
 export interface BlockedSitesView {
-  sites: Array<{ index: number; domain: string }>;
-  maxSlots: number;
+  provider: "nextdns" | "router";
+  profileId: string | null;
+  maxSlots: number | null;
+  sites: Array<{ id: string; domain: string }>;
+  apps: BlockedAppItem[];
 }
 
 export interface WifiSettingsView {
@@ -139,8 +148,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ domain }),
     }),
-  removeBlockedSite: (index: number) =>
-    request<BlockedSitesView>(`/api/blocked-sites/${index}`, { method: "DELETE" }),
+  removeBlockedSite: (id: string) =>
+    request<BlockedSitesView>(`/api/blocked-sites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  setBlockedApp: (appId: string, blocked: boolean) =>
+    request<BlockedSitesView>(`/api/blocked-apps/${encodeURIComponent(appId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ blocked }),
+    }),
 
   getWifi: () => request<WifiSettingsView>("/api/wifi"),
   updateWifiPassword: (password: string) =>

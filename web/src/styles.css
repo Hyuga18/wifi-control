@@ -533,6 +533,12 @@ main {
   color: #ffffff;
 }
 
+.preset-btn.blocked-pill[aria-pressed="true"] {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .inline-form {
   display: flex;
   align-items: center;

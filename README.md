@@ -62,7 +62,21 @@ chmod +x scripts/install-daemon.sh scripts/uninstall-daemon.sh
 
 Remove later with `./scripts/uninstall-daemon.sh`.
 
-## 6. Optional: Remote access later (Tailscale HTTPS PWA)
+## 6. Optional: Real HTTPS Website & Mobile App Blocking (NextDNS, free)
+
+Your ZLT S10G's built-in URL filter only blocks unencrypted HTTP (port 80). To block modern HTTPS websites and mobile apps (TikTok, Facebook, Instagram, YouTube, Roblox, etc.):
+
+1. Create a free account at [my.nextdns.io](https://my.nextdns.io) (300,000 queries/month free).
+2. Copy your **Profile ID** (6 chars on the Setup tab) and **API Key** (Account → API) into `.env`:
+   ```env
+   NEXTDNS_API_KEY=your_api_key
+   NEXTDNS_PROFILE_ID=abc123
+   NEXTDNS_LINKED_IP_URL=https://link-ip.nextdns.io/...
+   ```
+3. Restart Wi-Fi Control — the **Sites** tab upgrades automatically to one-tap **Block mobile apps** + unlimited HTTPS **Blocked websites**.
+4. Point devices to your NextDNS profile: on iPhone/Mac install the Apple Configuration Profile from your NextDNS Setup tab (`<profileId>.dns.nextdns.io`); on Android set **Settings → Network → Private DNS** to `<profileId>.dns.nextdns.io`.
+
+## 7. Optional: Remote access later (Tailscale HTTPS PWA)
 
 1. Install [Tailscale](https://tailscale.com/download/mac) on your Mac and phone, signed into the same account.
 2. Run `tailscale serve --bg 3480`.

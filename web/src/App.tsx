@@ -442,15 +442,28 @@ export function App() {
                 setBusyGlobal(false);
               }
             }}
-            onRemove={async (index) => {
+            onRemove={async (id) => {
               setBusyGlobal(true);
               try {
-                const updated = await api.removeBlockedSite(index);
+                const updated = await api.removeBlockedSite(id);
                 setSitesData(updated);
                 showToast("Website unblocked");
                 void refreshDashboard(true);
               } catch (err) {
                 showToast(err instanceof Error ? err.message : "Failed to remove site", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onToggleApp={async (appId, blocked, label) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.setBlockedApp(appId, blocked);
+                setSitesData(updated);
+                showToast(blocked ? `Blocked ${label}` : `Unblocked ${label}`);
+                void refreshDashboard(true);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : `Failed to update ${label}`, true);
               } finally {
                 setBusyGlobal(false);
               }

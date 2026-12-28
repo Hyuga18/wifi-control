@@ -10,7 +10,10 @@ interface Props {
 export function StatusView({ dashboard, pinRequired, onLogout }: Props) {
   const macPct = Math.min(100, (dashboard.slots.macFilterUsed / dashboard.slots.macFilterMax) * 100);
   const ratePct = Math.min(100, (dashboard.slots.rateLimitUsed / dashboard.slots.rateLimitMax) * 100);
-  const urlPct = Math.min(100, (dashboard.slots.urlFilterUsed / dashboard.slots.urlFilterMax) * 100);
+  const urlPct =
+    dashboard.slots.urlFilterMax > 0
+      ? Math.min(100, (dashboard.slots.urlFilterUsed / dashboard.slots.urlFilterMax) * 100)
+      : 0;
 
   return (
     <>
@@ -70,11 +73,17 @@ export function StatusView({ dashboard, pinRequired, onLogout }: Props) {
 
           <div className="kv-row">
             <span>
-              Blocked website slots ({dashboard.slots.urlFilterUsed}/{dashboard.slots.urlFilterMax})
+              {dashboard.slots.urlFilterMax > 0
+                ? `Blocked website slots (${dashboard.slots.urlFilterUsed}/${dashboard.slots.urlFilterMax})`
+                : `NextDNS active blocks (${dashboard.slots.urlFilterUsed})`}
             </span>
-            <div className="meter-track" aria-hidden="true">
-              <div className={`meter-fill ${urlPct >= 80 ? "warn" : ""}`} style={{ width: `${urlPct}%` }} />
-            </div>
+            {dashboard.slots.urlFilterMax > 0 ? (
+              <div className="meter-track" aria-hidden="true">
+                <div className={`meter-fill ${urlPct >= 80 ? "warn" : ""}`} style={{ width: `${urlPct}%` }} />
+              </div>
+            ) : (
+              <span style={{ color: "var(--ok)", fontWeight: 600 }}>Unlimited (NextDNS)</span>
+            )}
           </div>
 
           <div className="kv-row">

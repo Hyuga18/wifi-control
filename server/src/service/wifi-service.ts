@@ -12,16 +12,25 @@ import {
   validateAddBlockedDomain,
   validateBlockDevice,
   validateSpeedKBps,
+  normalizeBlockedDomain,
 } from "../domain/rules.js";
 import type {
   AclMode,
   ConnectedStation,
   RouterAdapter,
   RouterCapabilities,
-  UrlFilterRule,
   WifiConfig,
 } from "../domain/types.js";
 import type { DeviceStore } from "../db/store.js";
+import type { BlockedAppItem, NextDnsClient } from "../router/nextdns.js";
+
+export interface BlockedSitesResponse {
+  provider: "nextdns" | "router";
+  profileId: string | null;
+  maxSlots: number | null;
+  sites: Array<{ id: string; domain: string }>;
+  apps: BlockedAppItem[];
+}
 
 export interface DeviceView {
   mac: string;
@@ -68,14 +77,19 @@ export interface DashboardView {
   syncedAt: string;
 }
 
+const NEXTDNS_CACHE_TTL_MS = 60_000;
+
 export class WifiService {
   private cachedCapabilities: RouterCapabilities | null = null;
+  private cachedNextDnsSites: { data: BlockedSitesResponse; fetchedAt: number } | null = null;
+  private nextDnsRefreshInFlight: Promise<BlockedSitesResponse> | null = null;
   private activeReconcile: Promise<{ overflowMacs: string[] }> | null = null;
   private pendingReconcile = false;
 
   constructor(
     private readonly router: RouterAdapter,
     private readonly store: DeviceStore,
+    private readonly nextdns: NextDnsClient | null = null,
   ) {}
 
   async getCapabilities(forceRefresh = false): Promise<RouterCapabilities> {
@@ -88,12 +102,12 @@ export class WifiService {
   async getDashboard(): Promise<DashboardView> {
     const syncedAt = new Date().toISOString();
     try {
-      const [capabilities, stations, acl, rateLimits, urlFilters] = await Promise.all([
+      const [capabilities, stations, acl, rateLimits, blockedSites] = await Promise.all([
         this.getCapabilities(),
         this.router.getStations(),
         this.router.getAccessControl(),
         this.router.getRateLimits(),
-        this.router.getUrlFilters().catch(() => [] as UrlFilterRule[]),
+        this.getBlockedSitesForDashboard(),
       ]);
 
       this.store.upsertSeenStations(stations, acl.adminMac);
@@ -215,8 +229,10 @@ export class WifiService {
           macFilterMax: MAX_MAC_FILTER_RULES,
           rateLimitUsed: rateLimits.rules.length,
           rateLimitMax: MAX_RATE_LIMIT_RULES,
-          urlFilterUsed: urlFilters.length,
-          urlFilterMax: MAX_URL_FILTER_RULES,
+          urlFilterUsed: blockedSites
+            ? blockedSites.sites.length + blockedSites.apps.filter((a) => a.blocked).length
+            : 0,
+          urlFilterMax: this.nextdns ? 0 : MAX_URL_FILTER_RULES,
         },
         online,
         offline,
@@ -247,8 +263,11 @@ export class WifiService {
           macFilterMax: MAX_MAC_FILTER_RULES,
           rateLimitUsed: 0,
           rateLimitMax: MAX_RATE_LIMIT_RULES,
-          urlFilterUsed: 0,
-          urlFilterMax: MAX_URL_FILTER_RULES,
+          urlFilterUsed: this.cachedNextDnsSites
+            ? this.cachedNextDnsSites.data.sites.length +
+              this.cachedNextDnsSites.data.apps.filter((a) => a.blocked).length
+            : 0,
+          urlFilterMax: this.nextdns ? 0 : MAX_URL_FILTER_RULES,
         },
         online: [],
         offline: [],
@@ -439,23 +458,111 @@ export class WifiService {
     await this.router.setWifiPassword(newPassword);
   }
 
-  async listBlockedSites(): Promise<{ sites: UrlFilterRule[]; maxSlots: number }> {
-    const sites = await this.router.getUrlFilters();
-    return { sites, maxSlots: MAX_URL_FILTER_RULES };
+  private async getBlockedSitesForDashboard(): Promise<BlockedSitesResponse | null> {
+    if (!this.nextdns) {
+      return this.listBlockedSites().catch(() => null);
+    }
+    const now = Date.now();
+    if (this.cachedNextDnsSites) {
+      if (now - this.cachedNextDnsSites.fetchedAt > NEXTDNS_CACHE_TTL_MS) {
+        // Refresh in background so local LAN dashboard polls never stall on WAN/NextDNS latency.
+        void this.listBlockedSites(true).catch(() => {});
+      }
+      return this.cachedNextDnsSites.data;
+    }
+    // Warm cache asynchronously on first dashboard poll without blocking local device view.
+    void this.listBlockedSites(true).catch(() => {});
+    return null;
   }
 
-  async addBlockedSite(rawDomain: string): Promise<{ sites: UrlFilterRule[]; maxSlots: number }> {
+  async listBlockedSites(forceRefresh = false): Promise<BlockedSitesResponse> {
+    if (this.nextdns) {
+      const now = Date.now();
+      if (
+        !forceRefresh &&
+        this.cachedNextDnsSites &&
+        now - this.cachedNextDnsSites.fetchedAt <= NEXTDNS_CACHE_TTL_MS
+      ) {
+        return this.cachedNextDnsSites.data;
+      }
+      if (!this.nextDnsRefreshInFlight) {
+        this.nextDnsRefreshInFlight = (async () => {
+          const [domains, apps] = await Promise.all([
+            this.nextdns!.listDenylist(),
+            this.nextdns!.listBlockedApps(),
+          ]);
+          const data: BlockedSitesResponse = {
+            provider: "nextdns",
+            profileId: this.nextdns!.profileId,
+            maxSlots: null,
+            sites: domains.map((domain) => ({ id: domain, domain })),
+            apps,
+          };
+          this.cachedNextDnsSites = { data, fetchedAt: Date.now() };
+          return data;
+        })().finally(() => {
+          this.nextDnsRefreshInFlight = null;
+        });
+      }
+      return this.nextDnsRefreshInFlight;
+    }
+
+    const sites = await this.router.getUrlFilters();
+    return {
+      provider: "router",
+      profileId: null,
+      maxSlots: MAX_URL_FILTER_RULES,
+      sites: sites.map((s) => ({ id: String(s.index), domain: s.domain })),
+      apps: [],
+    };
+  }
+
+  async addBlockedSite(rawDomain: string): Promise<BlockedSitesResponse> {
+    if (this.nextdns) {
+      const domain = normalizeBlockedDomain(rawDomain);
+      const existing = await this.nextdns.listDenylist();
+      if (existing.includes(domain)) {
+        throw new Error(`${domain} is already blocked`);
+      }
+      await this.nextdns.addToDenylist(domain);
+      this.cachedNextDnsSites = null;
+      return this.listBlockedSites(true);
+    }
+
     const existing = await this.router.getUrlFilters();
     const domain = validateAddBlockedDomain(rawDomain, existing);
     await this.router.addUrlFilter(domain);
     return this.listBlockedSites();
   }
 
-  async removeBlockedSite(index: number): Promise<{ sites: UrlFilterRule[]; maxSlots: number }> {
-    if (!Number.isInteger(index) || index < 0 || index >= MAX_URL_FILTER_RULES) {
+  async removeBlockedSite(id: string): Promise<BlockedSitesResponse> {
+    if (this.nextdns) {
+      const cleaned = id.trim();
+      if (!cleaned || cleaned.length > 253 || /[\s/\\\x00-\x1f]/.test(cleaned)) {
+        throw new Error("Invalid NextDNS domain entry");
+      }
+      await this.nextdns.removeFromDenylist(cleaned);
+      this.cachedNextDnsSites = null;
+      return this.listBlockedSites(true);
+    }
+
+    if (!/^\d+$/.test(id)) {
+      throw new Error("Invalid blocked site index");
+    }
+    const index = Number.parseInt(id, 10);
+    if (index < 0 || index >= MAX_URL_FILTER_RULES) {
       throw new Error("Invalid blocked site index");
     }
     await this.router.deleteUrlFilters([index]);
     return this.listBlockedSites();
+  }
+
+  async setBlockedApp(appId: string, blocked: boolean): Promise<BlockedSitesResponse> {
+    if (!this.nextdns) {
+      throw new Error("App blocking requires NextDNS (set NEXTDNS_API_KEY and NEXTDNS_PROFILE_ID in .env)");
+    }
+    await this.nextdns.setAppBlocked(appId, blocked);
+    this.cachedNextDnsSites = null;
+    return this.listBlockedSites(true);
   }
 }

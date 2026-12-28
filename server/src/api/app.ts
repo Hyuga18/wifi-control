@@ -65,6 +65,10 @@ const blockedSiteSchema = z.object({
   domain: z.string().min(1, "Enter a website domain").max(200),
 });
 
+const blockedAppSchema = z.object({
+  blocked: z.boolean(),
+});
+
 export interface AppOptions {
   service: WifiService;
   appPin?: string;
@@ -298,16 +302,29 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
     }
   });
 
-  app.delete("/api/blocked-sites/:index", async (c) => {
-    const index = Number.parseInt(c.req.param("index"), 10);
-    if (!Number.isInteger(index) || index < 0) {
-      return c.json({ error: "Invalid rule index" }, 400);
+  app.delete("/api/blocked-sites/:id", async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ error: "Invalid rule identifier" }, 400);
     }
     try {
-      const data = await service.removeBlockedSite(index);
+      const data = await service.removeBlockedSite(id);
       return c.json(data);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to unblock website" }, 400);
+    }
+  });
+
+  app.put("/api/blocked-apps/:appId", async (c) => {
+    const parsed = blockedAppSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid app block payload" }, 400);
+    }
+    try {
+      const data = await service.setBlockedApp(c.req.param("appId"), parsed.data.blocked);
+      return c.json(data);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to update app block" }, 400);
     }
   });
 

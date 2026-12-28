@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Globe, Plus, Trash2 } from "lucide-react";
+import { Globe, Plus, ShieldBan, Trash2 } from "lucide-react";
 import type { BlockedSitesView } from "../api";
 
 const QUICK_SITES = ["tiktok.com", "facebook.com", "youtube.com", "instagram.com", "roblox.com"];
@@ -9,15 +9,18 @@ interface Props {
   loading: boolean;
   busy: boolean;
   onAdd: (domain: string) => Promise<boolean>;
-  onRemove: (index: number) => Promise<void>;
+  onRemove: (id: string) => Promise<void>;
+  onToggleApp: (appId: string, blocked: boolean, label: string) => Promise<void>;
 }
 
-export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
+export function SitesView({ data, loading, busy, onAdd, onRemove, onToggleApp }: Props) {
   const [input, setInput] = useState("");
   const sites = data?.sites ?? [];
-  const maxSlots = data?.maxSlots ?? 10;
+  const apps = data?.apps ?? [];
+  const provider = data?.provider ?? null;
+  const maxSlots = data?.maxSlots ?? null;
   const existingSet = new Set(sites.map((s) => s.domain.toLowerCase()));
-  const atLimit = sites.length >= maxSlots;
+  const atLimit = maxSlots !== null && sites.length >= maxSlots;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -28,13 +31,66 @@ export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
     }
   };
 
+  if (loading && !data) {
+    return (
+      <div className="device-list">
+        <div className="skeleton-row" />
+        <div className="skeleton-row" />
+      </div>
+    );
+  }
+
   return (
     <>
+      {provider === "router" && (
+        <div className="panel-banner">
+          <span>
+            <strong>HTTP-only router filter active.</strong> Your ZLT S10G URL filter blocks plain
+            HTTP only (modern HTTPS sites and mobile apps bypass it). Add{" "}
+            <span className="mono">NEXTDNS_API_KEY</span> and{" "}
+            <span className="mono">NEXTDNS_PROFILE_ID</span> in <span className="mono">.env</span>{" "}
+            for real HTTPS site and app blocking.
+          </span>
+        </div>
+      )}
+
+      {provider === "nextdns" && apps.length > 0 && (
+        <div className="surface-block" style={{ marginBottom: 14 }}>
+          <div className="section-head" style={{ marginTop: 0 }}>
+            <h2>Block mobile apps</h2>
+            <span className="section-note">
+              NextDNS ({data?.profileId}) · Blocks apps &amp; HTTPS domains
+            </span>
+          </div>
+          <div className="preset-row" style={{ marginTop: 12 }}>
+            {apps.map((app) => (
+              <button
+                key={app.id}
+                type="button"
+                className={`preset-btn ${app.blocked ? "blocked-pill" : ""}`}
+                aria-pressed={app.blocked}
+                disabled={busy}
+                onClick={() => void onToggleApp(app.id, !app.blocked, app.name)}
+              >
+                <ShieldBan size={13} aria-hidden="true" style={{ marginRight: 5, verticalAlign: "-2px" }} />
+                {app.name}
+              </button>
+            ))}
+          </div>
+          <p className="section-note" style={{ margin: "12px 0 0" }}>
+            Point devices to <span className="mono">{data?.profileId}.dns.nextdns.io</span> (Private
+            DNS / DNS profile) or link your home IP in NextDNS for instant enforcement.
+          </p>
+        </div>
+      )}
+
       <div className="surface-block">
         <div className="section-head" style={{ marginTop: 0 }}>
           <h2>Blocked websites</h2>
           <span className="section-note">
-            {sites.length}/{maxSlots} slots · Applies to whole Wi-Fi
+            {maxSlots !== null
+              ? `${sites.length}/${maxSlots} slots · Router URL filter`
+              : `${sites.length} blocked · NextDNS denylist`}
           </span>
         </div>
 
@@ -67,15 +123,10 @@ export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
             </button>
           ))}
         </div>
-
-        <p className="section-note" style={{ margin: "12px 0 0" }}>
-          Uses the ZLT S10G URL filter across every connected device. Phones or browsers using
-          Private DNS / DNS-over-HTTPS may bypass router URL blocks.
-        </p>
       </div>
 
       <div className="section-head">
-        <h2>Active blocks ({sites.length})</h2>
+        <h2>Active website blocks ({sites.length})</h2>
       </div>
 
       {loading && !data ? (
@@ -85,12 +136,12 @@ export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
         </div>
       ) : sites.length === 0 ? (
         <div className="surface-block">
-          <span className="section-note">No websites are blocked right now.</span>
+          <span className="section-note">No custom websites are blocked right now.</span>
         </div>
       ) : (
         <div className="device-list">
           {sites.map((site) => (
-            <div className="device-item" key={`${site.index}-${site.domain}`}>
+            <div className="device-item" key={`${site.id}-${site.domain}`}>
               <div className="device-row">
                 <div className="device-info">
                   <div className="device-name-line">
@@ -103,7 +154,7 @@ export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
                     type="button"
                     className="btn danger"
                     disabled={busy}
-                    onClick={() => void onRemove(site.index)}
+                    onClick={() => void onRemove(site.id)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
                     <span>Remove</span>
