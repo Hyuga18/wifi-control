@@ -30,18 +30,21 @@ fi
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 ICON_SRC="$ROOT_DIR/macos/AppIcon.png"
+ICNS_OUT="$APP_DIR/Contents/Resources/AppIcon.icns"
 ICON_PLIST_XML=""
 if [[ -f "$ICON_SRC" ]]; then
-  echo "Generating macOS AppIcon.icns..."
-  ICON_TMP="$(mktemp -d)"
-  trap 'rm -rf "$ICON_TMP"' EXIT
-  MASKED_PNG="$ICON_TMP/AppIcon-macos.png"
-  ICONSET_DIR="$ICON_TMP/AppIcon.iconset"
-  mkdir -p "$ICONSET_DIR"
+  ICON_PLIST_XML=$'  <key>CFBundleIconFile</key>\n  <string>AppIcon</string>'
+  if [[ ! -f "$ICNS_OUT" || "$ICON_SRC" -nt "$ICNS_OUT" ]]; then
+    echo "Generating macOS AppIcon.icns..."
+    ICON_TMP="$(mktemp -d /tmp/wifi-control-icon.XXXXXX)"
+    trap 'rm -rf "$ICON_TMP"' EXIT
+    MASKED_PNG="$ICON_TMP/AppIcon-macos.png"
+    ICONSET_DIR="$ICON_TMP/AppIcon.iconset"
+    mkdir -p "$ICONSET_DIR"
 
-  # Frame full-bleed artwork into Apple's standard 824x824 rounded macOS icon grid inside 1024x1024.
-  MASK_SWIFT="$ICON_TMP/mask.swift"
-  cat > "$MASK_SWIFT" <<'SWIFT'
+    # Frame full-bleed artwork into Apple's standard 824x824 rounded macOS icon grid inside 1024x1024.
+    MASK_SWIFT="$ICON_TMP/mask.swift"
+    cat > "$MASK_SWIFT" <<'SWIFT'
 import AppKit
 import Foundation
 
@@ -81,7 +84,7 @@ shadow.shadowOffset = NSSize(width: 0, height: -12)
 shadow.shadowBlurRadius = 24
 NSGraphicsContext.saveGraphicsState()
 shadow.set()
-NSColor.white.setFill()
+NSColor(calibratedWhite: 0.12, alpha: 1.0).setFill()
 path.fill()
 NSGraphicsContext.restoreGraphicsState()
 
@@ -95,16 +98,16 @@ NSGraphicsContext.restoreGraphicsState()
 guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
 try png.write(to: URL(fileURLWithPath: dstPath))
 SWIFT
-  swiftc -module-cache-path "$ICON_TMP/modcache" -framework AppKit "$MASK_SWIFT" -o "$ICON_TMP/mask-icon"
-  "$ICON_TMP/mask-icon" "$ICON_SRC" "$MASKED_PNG"
+    swiftc -module-cache-path "$ICON_TMP/modcache" -framework AppKit "$MASK_SWIFT" -o "$ICON_TMP/mask-icon"
+    "$ICON_TMP/mask-icon" "$ICON_SRC" "$MASKED_PNG"
 
-  for sz in 16 32 128 256 512; do
-    sips -z "$sz" "$sz" "$MASKED_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
-    sz2=$((sz * 2))
-    sips -z "$sz2" "$sz2" "$MASKED_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
-  done
-  iconutil -c icns "$ICONSET_DIR" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
-  ICON_PLIST_XML=$'  <key>CFBundleIconFile</key>\n  <string>AppIcon</string>'
+    for sz in 16 32 128 256 512; do
+      sips -z "$sz" "$sz" "$MASKED_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
+      sz2=$((sz * 2))
+      sips -z "$sz2" "$sz2" "$MASKED_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$ICONSET_DIR" -o "$ICNS_OUT"
+  fi
 fi
 
 echo "Compiling native macOS menu-bar app..."

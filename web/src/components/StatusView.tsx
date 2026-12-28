@@ -58,44 +58,32 @@ export function StatusView({ dashboard, pinRequired, busy, onReboot, onLogout }:
   return (
     <>
       {tel && (
-        <div className="surface-block">
-          <div className="section-head" style={{ marginTop: 0 }}>
-            <h2>LTE signal and data usage</h2>
-            <span className="section-note">
-              {tel.provider || "SIM"} · {tel.networkType || "4G"}
-              {tel.band ? ` B${tel.band}` : ""}
-            </span>
+        <div className="cc-metric-grid" aria-label="LTE signal and traffic">
+          <div className="cc-metric-tile">
+            <span className="cc-metric-label">Signal ({tel.networkType || "LTE"}{tel.band ? ` B${tel.band}` : ""})</span>
+            <span className="cc-metric-val">{tel.signalBars}/5 bars</span>
+            <span className="cc-metric-sub">{tel.rsrpDbm !== null ? `${tel.rsrpDbm} dBm · ${tel.provider || "SIM"}` : tel.provider || "SIM"}</span>
           </div>
-          <div className="kv-list" style={{ marginTop: 14 }}>
-            <div className="kv-row">
-              <span>Signal strength</span>
-              <span style={{ fontWeight: 600 }}>
-                {tel.signalBars}/5 bars{tel.rsrpDbm !== null ? ` (${tel.rsrpDbm} dBm)` : ""}
-              </span>
-            </div>
-            <div className="kv-row">
-              <span>Live modem speed</span>
-              <span className="mono">
-                {formatRate(tel.rxBytesPerSec)} ↓ / {formatRate(tel.txBytesPerSec)} ↑
-              </span>
-            </div>
-            <div className="kv-row">
-              <span>Monthly traffic</span>
-              <span className="mono">
-                {formatBytes(tel.monthlyRxBytes)} ↓ / {formatBytes(tel.monthlyTxBytes)} ↑
-              </span>
-            </div>
+          <div className="cc-metric-tile">
+            <span className="cc-metric-label">Live speed</span>
+            <span className="cc-metric-val mono">{formatRate(tel.rxBytesPerSec)} ↓</span>
+            <span className="cc-metric-sub mono">{formatRate(tel.txBytesPerSec)} ↑</span>
+          </div>
+          <div className="cc-metric-tile">
+            <span className="cc-metric-label">Monthly data</span>
+            <span className="cc-metric-val mono">{formatBytes(tel.monthlyRxBytes)}</span>
+            <span className="cc-metric-sub mono">Up {formatBytes(tel.monthlyTxBytes)}</span>
           </div>
         </div>
       )}
 
-      <div className="surface-block">
-        <div className="section-head" style={{ marginTop: 0 }}>
-          <h2>Modem and bridge status</h2>
+      <section className="cc-module">
+        <div className="cc-module-head">
+          <h2>Modem status</h2>
           <span className="section-note">Globe At Home ZLT S10G</span>
         </div>
 
-        <div className="kv-list" style={{ marginTop: 14 }}>
+        <div className="kv-list">
           <div className="kv-row">
             <span>Connection</span>
             <span
@@ -207,12 +195,12 @@ export function StatusView({ dashboard, pinRequired, busy, onReboot, onLogout }:
             </div>
           )}
         </div>
-      </div>
+      </section>
 
-      <div className="surface-block">
-        <div className="section-head" style={{ marginTop: 0 }}>
-          <h2 style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <MessageSquare size={15} aria-hidden="true" />
+      <section className="cc-module">
+        <div className="cc-module-head">
+          <h2>
+            <MessageSquare size={14} aria-hidden="true" />
             <span>SIM SMS inbox</span>
           </h2>
           <button
@@ -221,7 +209,7 @@ export function StatusView({ dashboard, pinRequired, busy, onReboot, onLogout }:
             disabled={smsLoading || !dashboard.routerReachable}
             onClick={() => void loadSms()}
           >
-            <RefreshCw size={14} className={smsLoading ? "spin" : ""} aria-hidden="true" />
+            <RefreshCw size={13} className={smsLoading ? "spin" : ""} aria-hidden="true" />
             <span>Refresh</span>
           </button>
         </div>
@@ -253,7 +241,7 @@ export function StatusView({ dashboard, pinRequired, busy, onReboot, onLogout }:
             No SIM messages loaded yet.
           </p>
         )}
-      </div>
+      </section>
     </>
   );
 }

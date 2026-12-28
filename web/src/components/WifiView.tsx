@@ -68,7 +68,7 @@ export function WifiView({ wifi, loading, busy, onUpdatePassword }: Props) {
 
   if (!wifi) {
     return (
-      <div className="surface-block">
+      <div className="cc-module">
         <span className="section-note">Connect to the router to view and update Wi-Fi settings.</span>
       </div>
     );
@@ -98,15 +98,15 @@ export function WifiView({ wifi, loading, busy, onUpdatePassword }: Props) {
   };
 
   return (
-    <div className="surface-block">
-      <div className="section-head" style={{ marginTop: 0 }}>
+    <section className="cc-module">
+      <div className="cc-module-head">
         <h2>{wifi.ssid || "Home Wi-Fi"}</h2>
         <span className="section-note">
           {wifi.authMode} · Max {wifi.maxStations} devices
         </span>
       </div>
 
-      <div style={{ marginTop: 14 }}>
+      <div style={{ marginTop: 4 }}>
         <label className="field-label" htmlFor="wifi-password-input">
           Wi-Fi password (8–63 characters)
         </label>
@@ -176,13 +176,13 @@ export function WifiView({ wifi, loading, busy, onUpdatePassword }: Props) {
             <img src={qrDataUrl} alt={`QR code to join ${wifi.ssid}`} width={96} height={96} />
           </div>
           <div>
-            <div style={{ fontWeight: 600, fontSize: "0.9375rem" }}>Scan to join {wifi.ssid}</div>
+            <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>Scan to join {wifi.ssid}</div>
             <div className="section-note">
               Generated locally in your browser — never leaves your home network.
             </div>
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }

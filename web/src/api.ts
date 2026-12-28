@@ -181,10 +181,10 @@ export const api = {
     }),
   clearSpeedLimit: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, { method: "DELETE" }),
-  batchBlockDevices: (macs: string[]) =>
+  batchBlockDevices: (macs: string[], durationMinutes?: number) =>
     request<{ ok: true; count: number }>("/api/devices/batch/block", {
       method: "POST",
-      body: JSON.stringify({ macs }),
+      body: JSON.stringify(durationMinutes ? { macs, durationMinutes } : { macs }),
     }),
   batchUnblockDevices: (macs: string[]) =>
     request<{ ok: true; count: number }>("/api/devices/batch/unblock", {
@@ -193,7 +193,9 @@ export const api = {
     }),
   batchSetSpeedLimit: (
     macs: string[],
-    payload: { downloadKBps: number; uploadKBps: number } | { downloadMbps: number; uploadMbps: number },
+    payload:
+      | { downloadKBps: number; uploadKBps: number; durationMinutes?: number }
+      | { downloadMbps: number; uploadMbps: number; durationMinutes?: number },
   ) =>
     request<{ ok: true; count: number; overflowMacs: string[] }>("/api/devices/batch/speed-limit", {
       method: "PUT",

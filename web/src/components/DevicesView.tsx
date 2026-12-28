@@ -1,60 +1,33 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CheckSquare, Clock, Gauge, Pencil, Search, ShieldBan, ShieldCheck, Square } from "lucide-react";
+import {
+  CheckSquare,
+  Clock,
+  Search,
+  Shield,
+  ShieldBan,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
+} from "lucide-react";
 import type { ControlMode, DashboardView, DeviceView } from "../api";
+import {
+  SPEED_PRESETS,
+  SpeedDurationControl,
+  convertDraftUnit,
+  formatSpeedPair,
+  isNeatMbps,
+  type SpeedDurationSubmit,
+  type SpeedUnit,
+} from "./SpeedDurationControl";
 
 type FilterKind = "all" | "online" | "new" | "limited" | "blocked";
+type DrawerTab = "speed" | "schedule" | "device";
 
-const SPEED_PRESETS = [
-  { label: "Unlimited", downKBps: null, upKBps: null },
-  { label: "50 KB/s", downKBps: 50, upKBps: 25 },
-  { label: "100 KB/s", downKBps: 100, upKBps: 50 },
-  { label: "250 KB/s", downKBps: 250, upKBps: 100 },
-  { label: "1 Mbps", downKBps: 125, upKBps: 63 },
-  { label: "3 Mbps", downKBps: 375, upKBps: 125 },
-  { label: "5 Mbps", downKBps: 625, upKBps: 250 },
-  { label: "10 Mbps", downKBps: 1250, upKBps: 625 },
-] as const;
-
-type SpeedUnit = "KB/s" | "Mbps";
-
-export function isNeatMbps(downKBps: number, upKBps: number): boolean {
-  const downNeat = downKBps >= 125 && downKBps % 125 === 0;
-  const upNeat = upKBps >= 63 && (upKBps % 125 === 0 || (upKBps * 2) % 125 <= 1);
-  return downNeat && upNeat;
-}
-
-export function formatSpeedPair(downKBps: number, upKBps: number): string {
-  if (!isNeatMbps(downKBps, upKBps)) {
-    return `${downKBps}↓ / ${upKBps}↑ KB/s`;
-  }
-  const downMbps = Math.round((downKBps / 125) * 100) / 100;
-  const upMbps = Math.round((upKBps / 125) * 100) / 100;
-  return `${downMbps}↓ / ${upMbps}↑ Mbps`;
-}
-
-function convertDraftUnit(
-  currentUnit: SpeedUnit,
-  nextUnit: SpeedUnit,
-  downDraft: string,
-  upDraft: string,
-): { down: string; up: string } {
-  if (currentUnit === nextUnit) return { down: downDraft, up: upDraft };
-  const dVal = Number(downDraft);
-  const uVal = Number(upDraft);
-  if (!Number.isFinite(dVal) || dVal <= 0 || !Number.isFinite(uVal) || uVal <= 0) {
-    return { down: downDraft, up: upDraft };
-  }
-  if (nextUnit === "Mbps") {
-    return {
-      down: String(Math.round((dVal / 125) * 100) / 100),
-      up: String(Math.round((uVal / 125) * 100) / 100),
-    };
-  }
-  return {
-    down: String(Math.max(1, Math.round(dVal * 125))),
-    up: String(Math.max(1, Math.round(uVal * 125))),
-  };
-}
+const MODE_DESCRIPTIONS: Record<ControlMode, string> = {
+  normal: "Each device uses its own rules.",
+  work: "Non-admin devices capped to 100 KB/s; distractions blocked.",
+  gaming: "Non-admin devices capped to 50 KB/s for low latency.",
+};
 
 interface Props {
   dashboard: DashboardView;
@@ -85,9 +58,14 @@ interface Props {
     },
   ) => Promise<boolean>;
   onClearSchedule: (mac: string) => Promise<boolean>;
-  onBatchBlock: (macs: string[]) => Promise<boolean>;
+  onBatchBlock: (macs: string[], durationMinutes?: number) => Promise<boolean>;
   onBatchUnblock: (macs: string[]) => Promise<boolean>;
-  onBatchSetSpeedKBps: (macs: string[], downKBps: number, upKBps: number) => Promise<boolean>;
+  onBatchSetSpeedKBps: (
+    macs: string[],
+    downKBps: number,
+    upKBps: number,
+    durationMinutes?: number,
+  ) => Promise<boolean>;
   onBatchClearSpeed: (macs: string[]) => Promise<boolean>;
 }
 
@@ -113,23 +91,20 @@ export function DevicesView({
   onBatchSetSpeedKBps,
   onBatchClearSpeed,
 }: Props) {
-  const [expanded, setExpanded] = useState<{ mac: string; mode: "limit" | "rename" } | null>(null);
+  const [expanded, setExpanded] = useState<{ mac: string; tab: DrawerTab } | null>(null);
   const [nicknameDraft, setNicknameDraft] = useState("");
-  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>("KB/s");
-  const [downDraft, setDownDraft] = useState("100");
-  const [upDraft, setUpDraft] = useState("50");
   const [schedStart, setSchedStart] = useState("23:00");
   const [schedEnd, setSchedEnd] = useState("06:00");
   const [schedKind, setSchedKind] = useState<"limit" | "block">("limit");
+  const [schedUnit, setSchedUnit] = useState<SpeedUnit>("KB/s");
+  const [schedDown, setSchedDown] = useState("100");
+  const [schedUp, setSchedUp] = useState("50");
 
   const [filterKind, setFilterKind] = useState<FilterKind>("all");
   const [query, setQuery] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMacs, setSelectedMacs] = useState<string[]>([]);
-  const [batchLimitOpen, setBatchLimitOpen] = useState(false);
-  const [batchUnit, setBatchUnit] = useState<SpeedUnit>("KB/s");
-  const [batchDown, setBatchDown] = useState("100");
-  const [batchUp, setBatchUp] = useState("50");
+  const [batchControlsOpen, setBatchControlsOpen] = useState(false);
 
   const allDevices = useMemo(
     () => [...dashboard.online, ...dashboard.offline],
@@ -159,7 +134,6 @@ export function DevicesView({
     .map((d) => d.mac)
     .join(",");
 
-  // Keep selection strictly scoped to currently visible non-admin devices so hidden/admin items are never mutated.
   useEffect(() => {
     const visibleSet = new Set(visibleSelectableMacKey ? visibleSelectableMacKey.split(",") : []);
     setSelectedMacs((prev) => {
@@ -167,6 +141,7 @@ export function DevicesView({
       return next.length === prev.length ? prev : next;
     });
   }, [visibleSelectableMacKey]);
+
   const selectedSet = new Set(selectedMacs);
   const selectedDevices = allDevices.filter((d) => selectedSet.has(d.mac));
   const selectedHasBlocked = selectedDevices.some((d) => d.blocked);
@@ -183,50 +158,31 @@ export function DevicesView({
   const exitSelectMode = () => {
     setSelectMode(false);
     setSelectedMacs([]);
-    setBatchLimitOpen(false);
+    setBatchControlsOpen(false);
   };
 
-  const handleBatchCustomSpeed = async (e: FormEvent) => {
-    e.preventDefault();
-    const down = Number(batchDown);
-    const up = Number(batchUp);
-    if (!Number.isFinite(down) || !Number.isFinite(up) || down <= 0 || up <= 0) return;
-    const downKBps = batchUnit === "KB/s" ? Math.round(down) : Math.max(1, Math.round(down * 125));
-    const upKBps = batchUnit === "KB/s" ? Math.round(up) : Math.max(1, Math.round(up * 125));
-    if (await onBatchSetSpeedKBps(selectedMacs, downKBps, upKBps)) {
-      exitSelectMode();
-    }
-  };
-
-  const toggleDrawer = (device: DeviceView, mode: "limit" | "rename") => {
-    if (expanded?.mac === device.mac && expanded.mode === mode) {
+  const openControls = (device: DeviceView, preferredTab?: DrawerTab) => {
+    const defaultTab: DrawerTab = device.isAdmin ? "device" : preferredTab ?? "speed";
+    if (expanded?.mac === device.mac && (!preferredTab || expanded.tab === defaultTab)) {
       setExpanded(null);
       return;
     }
-    if (mode === "rename") {
-      setNicknameDraft(device.nickname ?? device.name);
-    } else if (
-      device.speedLimit &&
-      isNeatMbps(device.speedLimit.downloadKBps, device.speedLimit.uploadKBps)
-    ) {
-      setSpeedUnit("Mbps");
-      setDownDraft(String(device.speedLimit.downloadMbps));
-      setUpDraft(String(device.speedLimit.uploadMbps));
-    } else if (device.speedLimit) {
-      setSpeedUnit("KB/s");
-      setDownDraft(String(device.speedLimit.downloadKBps));
-      setUpDraft(String(device.speedLimit.uploadKBps));
+    setNicknameDraft(device.nickname ?? device.name);
+    setSchedStart(device.schedule?.startTime ?? "23:00");
+    setSchedEnd(device.schedule?.endTime ?? "06:00");
+    setSchedKind(device.schedule?.kind ?? (dashboard.capabilities.rateLimit ? "limit" : "block"));
+    const sDown = device.schedule?.downloadKBps ?? 100;
+    const sUp = device.schedule?.uploadKBps ?? 50;
+    if (isNeatMbps(sDown, sUp)) {
+      setSchedUnit("Mbps");
+      setSchedDown(String(Math.round((sDown / 125) * 100) / 100));
+      setSchedUp(String(Math.round((sUp / 125) * 100) / 100));
     } else {
-      setSpeedUnit("KB/s");
-      setDownDraft("100");
-      setUpDraft("50");
+      setSchedUnit("KB/s");
+      setSchedDown(String(sDown));
+      setSchedUp(String(sUp));
     }
-    if (mode === "limit") {
-      setSchedStart(device.schedule?.startTime ?? "23:00");
-      setSchedEnd(device.schedule?.endTime ?? "06:00");
-      setSchedKind(device.schedule?.kind ?? "limit");
-    }
-    setExpanded({ mac: device.mac, mode });
+    setExpanded({ mac: device.mac, tab: defaultTab });
   };
 
   const handleRenameSubmit = async (e: FormEvent, mac: string) => {
@@ -238,26 +194,80 @@ export function DevicesView({
     }
   };
 
-  const handleCustomSpeedSubmit = async (e: FormEvent, mac: string) => {
+  const handleSingleSpeedDuration = async (mac: string, payload: SpeedDurationSubmit) => {
+    if (payload.action === "block") {
+      if (payload.durationMinutes !== null) {
+        await onSetTimer(mac, { kind: "block", durationMinutes: payload.durationMinutes });
+      } else {
+        await onBlock(mac);
+      }
+      return;
+    }
+
+    if (payload.durationMinutes !== null) {
+      await onSetTimer(mac, {
+        kind: "limit",
+        durationMinutes: payload.durationMinutes,
+        downloadKBps: payload.downloadKBps,
+        uploadKBps: payload.uploadKBps,
+      });
+    } else {
+      await onSetSpeedKBps(mac, payload.downloadKBps, payload.uploadKBps);
+    }
+  };
+
+  const handleBatchSpeedDuration = async (payload: SpeedDurationSubmit) => {
+    const ok =
+      payload.action === "block"
+        ? await onBatchBlock(selectedMacs, payload.durationMinutes ?? undefined)
+        : await onBatchSetSpeedKBps(
+            selectedMacs,
+            payload.downloadKBps,
+            payload.uploadKBps,
+            payload.durationMinutes ?? undefined,
+          );
+    if (ok) {
+      exitSelectMode();
+    }
+  };
+
+  const handleScheduleSubmit = async (e: FormEvent, mac: string) => {
     e.preventDefault();
-    const down = Number(downDraft);
-    const up = Number(upDraft);
-    if (!Number.isFinite(down) || !Number.isFinite(up) || down <= 0 || up <= 0) return;
-    const downKBps = speedUnit === "KB/s" ? Math.round(down) : Math.max(1, Math.round(down * 125));
-    const upKBps = speedUnit === "KB/s" ? Math.round(up) : Math.max(1, Math.round(up * 125));
-    await onSetSpeedKBps(mac, downKBps, upKBps);
+    if (schedKind === "block") {
+      await onSetSchedule(mac, {
+        kind: "block",
+        startTime: schedStart,
+        endTime: schedEnd,
+      });
+      return;
+    }
+    const downNum = Number(schedDown);
+    const upNum = Number(schedUp);
+    if (!Number.isFinite(downNum) || !Number.isFinite(upNum) || downNum <= 0 || upNum <= 0) return;
+    const downloadKBps =
+      schedUnit === "KB/s" ? Math.round(downNum) : Math.max(1, Math.round(downNum * 125));
+    const uploadKBps =
+      schedUnit === "KB/s" ? Math.round(upNum) : Math.max(1, Math.round(upNum * 125));
+    await onSetSchedule(mac, {
+      kind: "limit",
+      startTime: schedStart,
+      endTime: schedEnd,
+      downloadKBps,
+      uploadKBps,
+    });
   };
 
   const renderDeviceRow = (d: DeviceView) => {
     const isBusy = busyMac === d.mac;
-    const isLimitOpen = expanded?.mac === d.mac && expanded.mode === "limit";
-    const isRenameOpen = expanded?.mac === d.mac && expanded.mode === "rename";
+    const isOpen = expanded?.mac === d.mac;
+    const activeTab: DrawerTab = d.isAdmin ? "device" : expanded?.tab ?? "speed";
+    const statusDotClass = d.blocked ? "danger" : d.online ? "" : "offline";
 
     return (
       <div className="device-item" key={d.mac}>
         <div className="device-row">
-          <div className="device-row-select">
-            {selectMode && (
+          <div className="device-row-left">
+            {selectMode ? (
               <input
                 type="checkbox"
                 className="row-check"
@@ -269,11 +279,14 @@ export function DevicesView({
                   if (!d.isAdmin) toggleSelected(d.mac);
                 }}
               />
+            ) : (
+              <span className={`live-dot ${statusDotClass}`} aria-hidden="true" />
             )}
+
             <div className="device-info">
               <div className="device-name-line">
                 <span className="device-name">{d.name}</span>
-                {!d.known && d.online && <span className="tag new">New device</span>}
+                {!d.known && d.online && <span className="tag new">New</span>}
                 {d.isHost && <span className="tag admin">This Mac</span>}
                 {d.isAdmin && !d.isHost && <span className="tag admin">Admin</span>}
                 {d.blocked && <span className="tag blocked">Blocked</span>}
@@ -286,20 +299,23 @@ export function DevicesView({
                 {d.timer && (
                   <span className="tag pending">
                     <Clock size={11} aria-hidden="true" />
-                    {d.timer.kind === "block" ? "Paused" : "Cap"} · {d.timer.remainingMinutes}m left
+                    {d.timer.kind === "block" ? "Paused" : "Timed"} · {d.timer.remainingMinutes}m left
                   </span>
                 )}
                 {d.schedule && (
                   <span className="tag capped">
                     Quiet {d.schedule.startTime}–{d.schedule.endTime}
+                    {d.schedule.kind === "limit" && d.schedule.downloadKBps
+                      ? ` · ${formatSpeedPair(d.schedule.downloadKBps, d.schedule.uploadKBps ?? Math.max(1, Math.round(d.schedule.downloadKBps / 2)))}`
+                      : " · block"}
                   </span>
                 )}
               </div>
               <div className="device-sub">
-                <span className="mono">{d.ip || "No IP"}</span>
+                <span className="mono">{d.ip || "Offline"}</span>
                 <span aria-hidden="true">·</span>
                 <span className="mono">{d.mac}</span>
-                {d.connection === "lan" && <span>· Wired LAN</span>}
+                {d.connection === "lan" && <span>· LAN</span>}
               </div>
             </div>
           </div>
@@ -307,262 +323,239 @@ export function DevicesView({
           <div className="row-actions">
             <button
               type="button"
-              className={`btn ${isLimitOpen ? "active" : ""}`}
-              disabled={isBusy || d.isAdmin}
-              title={
-                d.isAdmin
-                  ? "Admin devices are protected from speed limits, timers, and quiet hours"
-                  : "Set speed limit, timer, or quiet hours"
-              }
-              onClick={() => toggleDrawer(d, "limit")}
-            >
-              <Gauge size={15} aria-hidden="true" />
-              <span>Limit</span>
-            </button>
-
-            <button
-              type="button"
-              className={`btn ${isRenameOpen ? "active" : ""}`}
+              className={`btn ${isOpen ? "active" : ""}`}
               disabled={isBusy}
-              onClick={() => toggleDrawer(d, "rename")}
+              onClick={() => openControls(d)}
             >
-              <Pencil size={14} aria-hidden="true" />
-              <span>Rename</span>
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <span>{d.isAdmin ? "Edit" : "Controls"}</span>
             </button>
 
-            {d.blocked ? (
-              <button
-                type="button"
-                className="btn"
-                disabled={isBusy}
-                onClick={() => void onUnblock(d.mac)}
-              >
-                <ShieldCheck size={15} aria-hidden="true" />
-                <span>Unblock</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn danger"
-                disabled={isBusy || d.isAdmin}
-                title={d.isAdmin ? "Admin devices cannot be blocked" : "Block device from Wi-Fi"}
-                onClick={() => {
-                  setExpanded(null);
-                  void onBlock(d.mac);
-                }}
-              >
-                <ShieldBan size={15} aria-hidden="true" />
-                <span>Block</span>
-              </button>
-            )}
+            {!d.isAdmin &&
+              (d.blocked ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isBusy}
+                  onClick={() => void onUnblock(d.mac)}
+                >
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  <span>Unblock</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setExpanded(null);
+                    void onBlock(d.mac);
+                  }}
+                >
+                  <ShieldBan size={14} aria-hidden="true" />
+                  <span>Block</span>
+                </button>
+              ))}
           </div>
         </div>
 
-        {isLimitOpen && !d.isAdmin && (
+        {isOpen && (
           <div className="inline-drawer">
-            <div className="drawer-grid">
-              <div>
-                <span className="field-label">
-                  Speed limit for {d.name} (1 KB/s – 1,000,000 KB/s on ZLT S10G)
-                </span>
-                <div className="preset-row">
-                  {SPEED_PRESETS.map((p) => {
-                    const active =
-                      p.downKBps === null
-                        ? !d.speedLimit
-                        : d.speedLimit?.downloadKBps === p.downKBps && d.speedLimit?.uploadKBps === p.upKBps;
-                    return (
-                      <button
-                        key={p.label}
-                        type="button"
-                        className="preset-btn"
-                        aria-pressed={active}
-                        disabled={isBusy || !dashboard.capabilities.rateLimit}
-                        onClick={() => {
-                          if (p.downKBps === null || p.upKBps === null) {
-                            void onClearSpeed(d.mac);
-                          } else {
-                            setSpeedUnit("KB/s");
-                            setDownDraft(String(p.downKBps));
-                            setUpDraft(String(p.upKBps));
-                            void onSetSpeedKBps(d.mac, p.downKBps, p.upKBps);
-                          }
-                        }}
-                      >
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <form className="inline-form" onSubmit={(e) => void handleCustomSpeedSubmit(e, d.mac)}>
-                <div className="preset-row" role="group" aria-label="Speed unit">
-                  {(["KB/s", "Mbps"] as const).map((unit) => (
-                    <button
-                      key={unit}
-                      type="button"
-                      className="preset-btn"
-                      aria-pressed={speedUnit === unit}
-                      onClick={() => {
-                        const converted = convertDraftUnit(speedUnit, unit, downDraft, upDraft);
-                        setDownDraft(converted.down);
-                        setUpDraft(converted.up);
-                        setSpeedUnit(unit);
-                      }}
-                    >
-                      {unit}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  id={`down-${d.mac}`}
-                  aria-label={`Download ${speedUnit}`}
-                  className="input input-sm"
-                  type="number"
-                  step={speedUnit === "KB/s" ? "1" : "any"}
-                  min={speedUnit === "KB/s" ? "1" : "0.01"}
-                  max={speedUnit === "KB/s" ? "1000000" : "1000"}
-                  placeholder="Down"
-                  value={downDraft}
-                  onChange={(e) => setDownDraft(e.target.value)}
-                  required
-                />
-                <input
-                  aria-label={`Upload ${speedUnit}`}
-                  className="input input-sm"
-                  type="number"
-                  step={speedUnit === "KB/s" ? "1" : "any"}
-                  min={speedUnit === "KB/s" ? "1" : "0.01"}
-                  max={speedUnit === "KB/s" ? "1000000" : "1000"}
-                  placeholder="Up"
-                  value={upDraft}
-                  onChange={(e) => setUpDraft(e.target.value)}
-                  required
-                />
+            {!d.isAdmin && (
+              <div className="segmented-control compact" role="tablist" aria-label={`Controls for ${d.name}`}>
                 <button
-                  type="submit"
-                  className="btn primary"
-                  disabled={isBusy || !dashboard.capabilities.rateLimit}
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={activeTab === "speed"}
+                  onClick={() => setExpanded({ mac: d.mac, tab: "speed" })}
                 >
-                  Apply
+                  Speed &amp; Timer
                 </button>
-              </form>
-
-              <div className="drawer-divider">
-                <span className="field-label">Timed cap or pause (auto-restores when done)</span>
-                <div className="preset-row">
-                  <button
-                    type="button"
-                    className="preset-btn"
-                    disabled={isBusy || !dashboard.capabilities.rateLimit}
-                    onClick={() =>
-                      void onSetTimer(d.mac, {
-                        kind: "limit",
-                        durationMinutes: 60,
-                        downloadKBps: 100,
-                        uploadKBps: 50,
-                      })
-                    }
-                  >
-                    100 KB/s · 1h
-                  </button>
-                  <button
-                    type="button"
-                    className="preset-btn"
-                    disabled={isBusy || !dashboard.capabilities.rateLimit}
-                    onClick={() =>
-                      void onSetTimer(d.mac, {
-                        kind: "limit",
-                        durationMinutes: 120,
-                        downloadKBps: 100,
-                        uploadKBps: 50,
-                      })
-                    }
-                  >
-                    100 KB/s · 2h
-                  </button>
-                  <button
-                    type="button"
-                    className="preset-btn"
-                    disabled={isBusy}
-                    onClick={() => void onSetTimer(d.mac, { kind: "block", durationMinutes: 30 })}
-                  >
-                    Pause · 30m
-                  </button>
-                  <button
-                    type="button"
-                    className="preset-btn"
-                    disabled={isBusy}
-                    onClick={() => void onSetTimer(d.mac, { kind: "block", durationMinutes: 60 })}
-                  >
-                    Pause · 1h
-                  </button>
-                  {d.timer && (
-                    <button
-                      type="button"
-                      className="preset-btn"
-                      disabled={isBusy}
-                      onClick={() => void onClearTimer(d.mac)}
-                    >
-                      Cancel timer
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="drawer-divider">
-                <span className="field-label">Daily quiet hours (local Mac time)</span>
-                <form
-                  className="inline-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void onSetSchedule(d.mac, {
-                      kind: schedKind,
-                      startTime: schedStart,
-                      endTime: schedEnd,
-                      downloadKBps: 100,
-                      uploadKBps: 50,
-                    });
-                  }}
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={activeTab === "schedule"}
+                  onClick={() => setExpanded({ mac: d.mac, tab: "schedule" })}
                 >
-                  <input
-                    aria-label="Quiet hours start"
-                    className="input"
-                    type="time"
-                    value={schedStart}
-                    onChange={(e) => setSchedStart(e.target.value)}
-                    required
-                  />
-                  <span className="section-note">to</span>
-                  <input
-                    aria-label="Quiet hours end"
-                    className="input"
-                    type="time"
-                    value={schedEnd}
-                    onChange={(e) => setSchedEnd(e.target.value)}
-                    required
-                  />
-                  <div className="preset-row" role="group" aria-label="Quiet hours action">
-                    <button
-                      type="button"
-                      className="preset-btn"
-                      aria-pressed={schedKind === "limit"}
-                      onClick={() => setSchedKind("limit")}
-                    >
-                      100 KB/s
-                    </button>
-                    <button
-                      type="button"
-                      className="preset-btn"
-                      aria-pressed={schedKind === "block"}
-                      onClick={() => setSchedKind("block")}
-                    >
-                      Block
-                    </button>
+                  Quiet Hours
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className="seg-btn"
+                  aria-selected={activeTab === "device"}
+                  onClick={() => setExpanded({ mac: d.mac, tab: "device" })}
+                >
+                  Device
+                </button>
+              </div>
+            )}
+
+            {activeTab === "speed" && !d.isAdmin && (
+              <SpeedDurationControl
+                key={`${d.mac}-${d.speedLimit?.downloadKBps ?? 100}-${d.speedLimit?.uploadKBps ?? 50}-${d.timer?.kind ?? "none"}-${d.timer?.expiresAt ?? "none"}`}
+                initialAction={d.timer?.kind === "block" ? "block" : "limit"}
+                initialDownKBps={d.speedLimit?.downloadKBps ?? 100}
+                initialUpKBps={d.speedLimit?.uploadKBps ?? 50}
+                initialDurationMinutes={d.timer?.remainingMinutes ?? null}
+                rateLimitSupported={dashboard.capabilities.rateLimit}
+                busy={isBusy}
+                hasActiveLimit={Boolean(d.speedLimit)}
+                hasActiveTimer={Boolean(d.timer)}
+                onApply={(payload) => handleSingleSpeedDuration(d.mac, payload)}
+                onClearLimit={() => onClearSpeed(d.mac).then(() => undefined)}
+                onCancelTimer={() => onClearTimer(d.mac).then(() => undefined)}
+              />
+            )}
+
+            {activeTab === "schedule" && !d.isAdmin && (
+              <form className="cc-form-stack" onSubmit={(e) => void handleScheduleSubmit(e, d.mac)}>
+                <div className="cc-field-group">
+                  <div className="cc-field-head">
+                    <span className="field-label">Daily quiet window (Mac local time)</span>
+                    <div className="segmented-control mini" role="group" aria-label="Quiet hours action">
+                      <button
+                        type="button"
+                        className="seg-btn"
+                        aria-pressed={schedKind === "limit"}
+                        disabled={!dashboard.capabilities.rateLimit}
+                        onClick={() => setSchedKind("limit")}
+                      >
+                        Speed cap
+                      </button>
+                      <button
+                        type="button"
+                        className="seg-btn"
+                        aria-pressed={schedKind === "block"}
+                        onClick={() => setSchedKind("block")}
+                      >
+                        Block
+                      </button>
+                    </div>
                   </div>
-                  <button type="submit" className="btn" disabled={isBusy}>
-                    Save
+                  <div className="inline-form">
+                    <div className="cc-input-col">
+                      <label className="field-sublabel" htmlFor={`sched-start-${d.mac}`}>
+                        From
+                      </label>
+                      <input
+                        id={`sched-start-${d.mac}`}
+                        className="input"
+                        type="time"
+                        value={schedStart}
+                        onChange={(e) => setSchedStart(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="cc-input-col">
+                      <label className="field-sublabel" htmlFor={`sched-end-${d.mac}`}>
+                        Until
+                      </label>
+                      <input
+                        id={`sched-end-${d.mac}`}
+                        className="input"
+                        type="time"
+                        value={schedEnd}
+                        onChange={(e) => setSchedEnd(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {schedKind === "limit" && (
+                  <div className="cc-field-group">
+                    <span className="field-label">Quiet-hours speed</span>
+                    <div className="chip-row">
+                      {SPEED_PRESETS.slice(0, 4).map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className="chip-btn"
+                          disabled={isBusy || !dashboard.capabilities.rateLimit}
+                          onClick={() => {
+                            if (isNeatMbps(p.downKBps, p.upKBps)) {
+                              setSchedUnit("Mbps");
+                              setSchedDown(String(Math.round((p.downKBps / 125) * 100) / 100));
+                              setSchedUp(String(Math.round((p.upKBps / 125) * 100) / 100));
+                            } else {
+                              setSchedUnit("KB/s");
+                              setSchedDown(String(p.downKBps));
+                              setSchedUp(String(p.upKBps));
+                            }
+                          }}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="cc-speed-inputs">
+                      <div className="cc-input-col">
+                        <label className="field-sublabel" htmlFor={`sched-down-${d.mac}`}>
+                          Download ({schedUnit})
+                        </label>
+                        <input
+                          id={`sched-down-${d.mac}`}
+                          className="input"
+                          type="number"
+                          step={schedUnit === "KB/s" ? "1" : "any"}
+                          min={schedUnit === "KB/s" ? "1" : "0.01"}
+                          max={schedUnit === "KB/s" ? "1000000" : "1000"}
+                          value={schedDown}
+                          onChange={(e) => setSchedDown(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="cc-input-col">
+                        <label className="field-sublabel" htmlFor={`sched-up-${d.mac}`}>
+                          Upload ({schedUnit})
+                        </label>
+                        <input
+                          id={`sched-up-${d.mac}`}
+                          className="input"
+                          type="number"
+                          step={schedUnit === "KB/s" ? "1" : "any"}
+                          min={schedUnit === "KB/s" ? "1" : "0.01"}
+                          max={schedUnit === "KB/s" ? "1000000" : "1000"}
+                          value={schedUp}
+                          onChange={(e) => setSchedUp(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="cc-unit-col">
+                        <span className="field-sublabel">Unit</span>
+                        <div className="segmented-control mini" role="group" aria-label="Quiet hours speed unit">
+                          {(["KB/s", "Mbps"] as const).map((nextUnit) => (
+                            <button
+                              key={nextUnit}
+                              type="button"
+                              className="seg-btn"
+                              aria-pressed={schedUnit === nextUnit}
+                              onClick={() => {
+                                const conv = convertDraftUnit(schedUnit, nextUnit, schedDown, schedUp);
+                                setSchedDown(conv.down);
+                                setSchedUp(conv.up);
+                                setSchedUnit(nextUnit);
+                              }}
+                            >
+                              {nextUnit}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="cc-submit-row">
+                  <button
+                    type="submit"
+                    className="btn primary cc-submit-btn"
+                    disabled={isBusy || (schedKind === "limit" && !dashboard.capabilities.rateLimit)}
+                  >
+                    Save quiet hours ({schedStart}–{schedEnd})
                   </button>
                   {d.schedule && (
                     <button
@@ -574,56 +567,73 @@ export function DevicesView({
                       Remove
                     </button>
                   )}
-                </form>
-              </div>
-            </div>
-          </div>
-        )}
+                </div>
+              </form>
+            )}
 
-        {isRenameOpen && (
-          <div className="inline-drawer">
-            <form className="inline-form" onSubmit={(e) => void handleRenameSubmit(e, d.mac)}>
-              <input
-                aria-label="Device nickname"
-                className="input input-grow"
-                value={nicknameDraft}
-                onChange={(e) => setNicknameDraft(e.target.value)}
-                maxLength={64}
-                placeholder="Friendly name (e.g. Living Room TV)"
-                required
-              />
-              <button type="submit" className="btn primary" disabled={isBusy}>
-                Save name
-              </button>
-              {!d.isHost && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={isBusy}
-                  onClick={async () => {
-                    if (await onSetAdmin(d.mac, !d.isAdmin)) {
-                      setExpanded(null);
-                    }
-                  }}
-                >
-                  {d.isAdmin ? "Remove admin" : "Make admin"}
-                </button>
-              )}
-              {!d.known && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={isBusy}
-                  onClick={async () => {
-                    if (await onAcknowledge(d.mac)) {
-                      setExpanded(null);
-                    }
-                  }}
-                >
-                  Mark known
-                </button>
-              )}
-            </form>
+            {activeTab === "device" && (
+              <div className="cc-form-stack">
+                <form className="inline-form" onSubmit={(e) => void handleRenameSubmit(e, d.mac)}>
+                  <label className="field-label" htmlFor={`name-${d.mac}`} style={{ width: "100%" }}>
+                    Device name
+                  </label>
+                  <input
+                    id={`name-${d.mac}`}
+                    className="input input-grow"
+                    value={nicknameDraft}
+                    onChange={(e) => setNicknameDraft(e.target.value)}
+                    maxLength={64}
+                    placeholder="Friendly name (e.g. Living Room TV)"
+                    required
+                  />
+                  <button type="submit" className="btn primary" disabled={isBusy}>
+                    Save name
+                  </button>
+                  {!d.known && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        if (await onAcknowledge(d.mac)) setExpanded(null);
+                      }}
+                    >
+                      Trust device
+                    </button>
+                  )}
+                </form>
+
+                {!d.isHost ? (
+                  <div className="batch-bar-row" style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+                    <div>
+                      <div className="field-label">
+                        <Shield size={13} aria-hidden="true" style={{ marginRight: 5, verticalAlign: "-2px" }} />
+                        Admin protection
+                      </div>
+                      <div className="section-note">
+                        {d.isAdmin
+                          ? "Protected from limits, blocks, modes, and batch edits."
+                          : "Exempt this device from limits, blocks, modes, and batch edits."}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn ${d.isAdmin ? "danger" : ""}`}
+                      disabled={isBusy}
+                      onClick={async () => {
+                        if (await onSetAdmin(d.mac, !d.isAdmin)) setExpanded(null);
+                      }}
+                    >
+                      {d.isAdmin ? "Remove admin" : "Make admin"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="section-note" style={{ paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+                    This Mac is always protected as the host admin device.
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -656,28 +666,32 @@ export function DevicesView({
         <div className="panel-banner">
           <span>
             <strong>
-              {newDevices.length} unrecognized {newDevices.length === 1 ? "device" : "devices"}
+              {newDevices.length} new {newDevices.length === 1 ? "device" : "devices"}
             </strong>{" "}
-            connected ({newDevices.map((d) => d.name).join(", ")}). Rename to trust, cap speed, or
-            block.
+            connected ({newDevices.map((d) => d.name).join(", ")}).
           </span>
         </div>
       )}
 
-      <div className="mode-strip" role="group" aria-label="One-tap Wi-Fi mode">
-        <span style={{ fontWeight: 600, fontSize: "0.875rem" }}>Mode</span>
-        <div className="preset-row">
+      <section className="cc-module" aria-label="Network mode">
+        <div className="cc-module-head">
+          <h2>Mode</h2>
+          <span className="section-note">
+            {dashboard.slots.rateLimitUsed}/{dashboard.slots.rateLimitMax} speed slots
+          </span>
+        </div>
+        <div className="segmented-control compact" role="group" aria-label="One-tap Wi-Fi mode">
           {(
             [
               ["normal", "Normal"],
-              ["work", "Work (100 KB/s)"],
-              ["gaming", "Gaming (50 KB/s)"],
+              ["work", "Work · 100 KB/s"],
+              ["gaming", "Gaming · 50 KB/s"],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               type="button"
-              className="preset-btn"
+              className="seg-btn"
               aria-pressed={dashboard.mode === id}
               disabled={busyGlobal || !dashboard.routerReachable}
               onClick={() => void onSetMode(id)}
@@ -686,17 +700,20 @@ export function DevicesView({
             </button>
           ))}
         </div>
-      </div>
+        <p className="section-note" style={{ margin: "8px 0 0" }}>
+          {MODE_DESCRIPTIONS[dashboard.mode]}
+        </p>
+      </section>
 
       <div className="filter-toolbar">
         <div className="filter-top">
           <div className="search-wrap">
-            <Search size={15} className="search-icon" aria-hidden="true" />
+            <Search size={14} className="search-icon" aria-hidden="true" />
             <input
               type="search"
               aria-label="Filter devices by name, IP, or MAC"
               className="input search-input"
-              placeholder="Filter name, IP, or MAC…"
+              placeholder="Search devices…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -708,15 +725,15 @@ export function DevicesView({
             onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
           >
             {selectMode ? (
-              <CheckSquare size={15} aria-hidden="true" />
+              <CheckSquare size={14} aria-hidden="true" />
             ) : (
-              <Square size={15} aria-hidden="true" />
+              <Square size={14} aria-hidden="true" />
             )}
             <span>{selectMode ? "Done" : "Select"}</span>
           </button>
         </div>
 
-        <div className="preset-row" role="group" aria-label="Filter devices by status">
+        <div className="chip-row" role="group" aria-label="Filter devices by status">
           {(
             [
               ["all", `All (${counts.all})`],
@@ -729,7 +746,7 @@ export function DevicesView({
             <button
               key={id}
               type="button"
-              className="preset-btn"
+              className="chip-btn"
               aria-pressed={filterKind === id}
               onClick={() => setFilterKind(id)}
             >
@@ -742,9 +759,7 @@ export function DevicesView({
       {selectMode && (
         <div className="batch-bar" role="region" aria-label="Batch device actions">
           <div className="batch-bar-row">
-            <span style={{ fontWeight: 600, fontSize: "0.875rem" }}>
-              {selectedMacs.length} selected
-            </span>
+            <span className="field-label">{selectedMacs.length} selected</span>
             <div className="row-actions" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -761,7 +776,7 @@ export function DevicesView({
                   disabled={busyGlobal}
                   onClick={() => {
                     setSelectedMacs([]);
-                    setBatchLimitOpen(false);
+                    setBatchControlsOpen(false);
                   }}
                 >
                   Clear
@@ -774,12 +789,12 @@ export function DevicesView({
             <div className="row-actions" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
-                className={`btn ${batchLimitOpen ? "active" : ""}`}
-                disabled={busyGlobal || !dashboard.capabilities.rateLimit}
-                onClick={() => setBatchLimitOpen((v) => !v)}
+                className={`btn ${batchControlsOpen ? "active" : ""}`}
+                disabled={busyGlobal}
+                onClick={() => setBatchControlsOpen((v) => !v)}
               >
-                <Gauge size={15} aria-hidden="true" />
-                <span>Limit selected</span>
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                <span>Speed &amp; timer</span>
               </button>
               {selectedHasLimited && (
                 <button
@@ -802,7 +817,7 @@ export function DevicesView({
                     if (await onBatchUnblock(selectedMacs)) exitSelectMode();
                   }}
                 >
-                  <ShieldCheck size={15} aria-hidden="true" />
+                  <ShieldCheck size={14} aria-hidden="true" />
                   <span>Unblock</span>
                 </button>
               )}
@@ -810,97 +825,36 @@ export function DevicesView({
                 type="button"
                 className="btn danger"
                 disabled={busyGlobal}
-                title="Block selected devices"
                 onClick={async () => {
                   if (await onBatchBlock(selectedMacs)) exitSelectMode();
                 }}
               >
-                <ShieldBan size={15} aria-hidden="true" />
+                <ShieldBan size={14} aria-hidden="true" />
                 <span>Block ({selectedMacs.length})</span>
               </button>
             </div>
           )}
 
-          {batchLimitOpen && selectedMacs.length > 0 && (
-            <div className="drawer-grid" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
-              <div className="preset-row">
-                {SPEED_PRESETS.filter((p) => p.downKBps !== null).map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    className="preset-btn"
-                    disabled={busyGlobal}
-                    onClick={async () => {
-                      if (
-                        p.downKBps !== null &&
-                        p.upKBps !== null &&
-                        (await onBatchSetSpeedKBps(selectedMacs, p.downKBps, p.upKBps))
-                      ) {
-                        exitSelectMode();
-                      }
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <form className="inline-form" onSubmit={(e) => void handleBatchCustomSpeed(e)}>
-                <div className="preset-row" role="group" aria-label="Batch speed unit">
-                  {(["KB/s", "Mbps"] as const).map((unit) => (
-                    <button
-                      key={unit}
-                      type="button"
-                      className="preset-btn"
-                      aria-pressed={batchUnit === unit}
-                      onClick={() => {
-                        const converted = convertDraftUnit(batchUnit, unit, batchDown, batchUp);
-                        setBatchDown(converted.down);
-                        setBatchUp(converted.up);
-                        setBatchUnit(unit);
-                      }}
-                    >
-                      {unit}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  aria-label={`Batch download ${batchUnit}`}
-                  className="input input-sm"
-                  type="number"
-                  step={batchUnit === "KB/s" ? "1" : "any"}
-                  min={batchUnit === "KB/s" ? "1" : "0.01"}
-                  max={batchUnit === "KB/s" ? "1000000" : "1000"}
-                  value={batchDown}
-                  onChange={(e) => setBatchDown(e.target.value)}
-                  required
-                />
-                <input
-                  aria-label={`Batch upload ${batchUnit}`}
-                  className="input input-sm"
-                  type="number"
-                  step={batchUnit === "KB/s" ? "1" : "any"}
-                  min={batchUnit === "KB/s" ? "1" : "0.01"}
-                  max={batchUnit === "KB/s" ? "1000000" : "1000"}
-                  value={batchUp}
-                  onChange={(e) => setBatchUp(e.target.value)}
-                  required
-                />
-                <button type="submit" className="btn primary" disabled={busyGlobal}>
-                  Apply to {selectedMacs.length}
-                </button>
-              </form>
+          {batchControlsOpen && selectedMacs.length > 0 && (
+            <div style={{ paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+              <SpeedDurationControl
+                rateLimitSupported={dashboard.capabilities.rateLimit}
+                busy={busyGlobal}
+                targetLabel={`${selectedMacs.length} ${selectedMacs.length === 1 ? "device" : "devices"}`}
+                onApply={handleBatchSpeedDuration}
+              />
             </div>
           )}
         </div>
       )}
 
       <div className="section-head">
-        <h2>Connected now ({filteredOnline.length})</h2>
-        <span className="section-note">Auto-syncs DHCP IPs every 20s</span>
+        <h2>Connected ({filteredOnline.length})</h2>
+        <span className="section-note">Syncs every 20s</span>
       </div>
 
       {filteredOnline.length === 0 ? (
-        <div className="surface-block">
+        <div className="cc-module">
           <span className="section-note">
             {dashboard.online.length === 0
               ? "No connected devices reported by the modem yet."
@@ -914,8 +868,8 @@ export function DevicesView({
       {filteredOffline.length > 0 && (
         <>
           <div className="section-head">
-            <h2>Offline and blocked ({filteredOffline.length})</h2>
-            <span className="section-note">Saved locally in SQLite</span>
+            <h2>Offline ({filteredOffline.length})</h2>
+            <span className="section-note">Saved locally</span>
           </div>
           <div className="device-list">{filteredOffline.map(renderDeviceRow)}</div>
         </>

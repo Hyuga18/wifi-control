@@ -35,7 +35,7 @@ final class PopoverWebViewController: NSViewController, WKNavigationDelegate {
     override func loadView() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
-        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 420, height: 620), configuration: config)
+        let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 480, height: 660), configuration: config)
         wv.navigationDelegate = self
         wv.setValue(false, forKey: "drawsBackground")
         self.webView = wv
@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         webVC = PopoverWebViewController(url: serverURL)
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 420, height: 620)
+        popover.contentSize = NSSize(width: 480, height: 660)
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = webVC

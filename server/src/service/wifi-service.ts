@@ -384,15 +384,31 @@ export class WifiService {
     return this.store.setAdmin(normalized, isAdmin);
   }
 
-  async blockDevice(mac: string): Promise<void> {
-    return this.blockDevices([mac]);
+  async blockDevice(mac: string, options?: { durationMinutes?: number }): Promise<void> {
+    return this.blockDevices([mac], options);
   }
 
-  async blockDevices(macs: string[]): Promise<void> {
+  async blockDevices(macs: string[], options?: { durationMinutes?: number }): Promise<void> {
+    const durationMinutes = options?.durationMinutes;
+    if (
+      durationMinutes !== undefined &&
+      (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)
+    ) {
+      throw new Error("Timer duration must be between 1 and 1440 minutes");
+    }
     const normalized = Array.from(new Set(macs.map(normalizeMac)));
     const acl = await this.router.getAccessControl();
     const protectedMacs = this.getProtectedAdminMacs(acl.adminMac);
     const nextBlacklist = validateBlockDevices(normalized, acl.blacklist, protectedMacs);
+    const existingTimers = new Map(this.store.listTimers().map((t) => [t.mac, t]));
+
+    if (durationMinutes !== undefined) {
+      // Clear opposite-kind limit timers before blocking so a router error never strands a timerless block.
+      const oppositeLimitMacs = normalized.filter((m) => existingTimers.get(m)?.kind === "limit");
+      if (oppositeLimitMacs.length > 0) {
+        await this.clearDevicesSpeedLimit(oppositeLimitMacs);
+      }
+    }
 
     if (acl.mode === "whitelist") {
       const nextWhitelist = removeManyFromMacList(normalized, acl.whitelist);
@@ -402,10 +418,29 @@ export class WifiService {
       // Keep blacklist in sync so unlocking later does not silently unblock these devices.
       await this.router.setAccessControl("blacklist", nextBlacklist);
       await this.router.setAccessControl("whitelist", nextWhitelist);
-      return;
+    } else {
+      await this.router.setAccessControl("blacklist", nextBlacklist);
     }
 
-    await this.router.setAccessControl("blacklist", nextBlacklist);
+    if (durationMinutes !== undefined) {
+      const expiresAt = new Date(Date.now() + Math.round(durationMinutes) * 60_000).toISOString();
+      for (const m of normalized) {
+        this.store.setTimer({
+          mac: m,
+          kind: "block",
+          downloadKBps: null,
+          uploadKBps: null,
+          expiresAt,
+        });
+      }
+    } else {
+      // Permanent block clears any stale block timer so it won't auto-unblock unexpectedly.
+      for (const m of normalized) {
+        if (existingTimers.get(m)?.kind === "block") {
+          this.store.removeTimer(m);
+        }
+      }
+    }
   }
 
   async unblockDevice(mac: string): Promise<void> {
@@ -439,13 +474,17 @@ export class WifiService {
       for (const m of normalized) {
         this.store.markKnown(m, true);
       }
-      return;
-    }
-
-    if (nextBlacklist.length === 0) {
+    } else if (nextBlacklist.length === 0) {
       await this.router.setAccessControl("off", [], { clearBlacklist: true });
     } else {
       await this.router.setAccessControl("blacklist", nextBlacklist);
+    }
+
+    const existingTimers = new Map(this.store.listTimers().map((t) => [t.mac, t]));
+    for (const m of normalized) {
+      if (existingTimers.get(m)?.kind === "block") {
+        this.store.removeTimer(m);
+      }
     }
   }
 
@@ -487,8 +526,9 @@ export class WifiService {
     input:
       | { downloadKBps: number; uploadKBps: number }
       | { downloadMbps: number; uploadMbps: number },
+    options?: { durationMinutes?: number },
   ): Promise<{ overflowMacs: string[] }> {
-    return this.setDevicesSpeedLimit([mac], input);
+    return this.setDevicesSpeedLimit([mac], input, options);
   }
 
   async setDevicesSpeedLimit(
@@ -496,9 +536,17 @@ export class WifiService {
     input:
       | { downloadKBps: number; uploadKBps: number }
       | { downloadMbps: number; uploadMbps: number },
+    options?: { durationMinutes?: number },
   ): Promise<{ overflowMacs: string[] }> {
     if (macs.length === 0) {
       throw new Error("Select at least one device to limit");
+    }
+    const durationMinutes = options?.durationMinutes;
+    if (
+      durationMinutes !== undefined &&
+      (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)
+    ) {
+      throw new Error("Timer duration must be between 1 and 1440 minutes");
     }
     const caps = await this.getCapabilities();
     if (!caps.rateLimit) {
@@ -516,11 +564,41 @@ export class WifiService {
     const uploadKBps =
       "uploadKBps" in input ? validateSpeedKBps(input.uploadKBps) : mbpsToKBps(input.uploadMbps);
 
+    const existingTimers = new Map(this.store.listTimers().map((t) => [t.mac, t]));
+    if (durationMinutes !== undefined) {
+      const oppositeBlockMacs = normalized.filter((m) => existingTimers.get(m)?.kind === "block");
+      if (oppositeBlockMacs.length > 0) {
+        await this.unblockDevices(oppositeBlockMacs);
+      }
+    }
+
     for (const mac of normalized) {
       this.store.setSpeedLimit(mac, downloadKBps, uploadKBps);
       this.store.markKnown(mac, true);
     }
-    return this.reconcileSpeedLimits();
+    const result = await this.reconcileSpeedLimits();
+
+    if (durationMinutes !== undefined) {
+      const expiresAt = new Date(Date.now() + Math.round(durationMinutes) * 60_000).toISOString();
+      for (const mac of normalized) {
+        this.store.setTimer({
+          mac,
+          kind: "limit",
+          downloadKBps,
+          uploadKBps,
+          expiresAt,
+        });
+      }
+    } else {
+      // Permanent cap clears any stale limit timer so it stays active until removed.
+      for (const mac of normalized) {
+        if (existingTimers.get(mac)?.kind === "limit") {
+          this.store.removeTimer(mac);
+        }
+      }
+    }
+
+    return result;
   }
 
   async clearDeviceSpeedLimit(mac: string): Promise<void> {
@@ -532,8 +610,12 @@ export class WifiService {
       throw new Error("Select at least one device");
     }
     const normalized = Array.from(new Set(macs.map(normalizeMac)));
+    const existingTimers = new Map(this.store.listTimers().map((t) => [t.mac, t]));
     for (const mac of normalized) {
       this.store.removeSpeedLimit(mac);
+      if (existingTimers.get(mac)?.kind === "limit") {
+        this.store.removeTimer(mac);
+      }
     }
     const caps = await this.getCapabilities();
     if (caps.rateLimit) {
@@ -811,9 +893,10 @@ export class WifiService {
     this.store.upsertSeenStations(stations, acl.adminMac);
 
     const protectedAdminMacs = this.getProtectedAdminMacs(acl.adminMac);
+    const activeTimerMacs = new Set(this.store.listTimers().map((t) => t.mac));
     const otherOnlineMacs = stations
       .map((s) => normalizeMac(s.mac))
-      .filter((m) => !protectedAdminMacs.has(m));
+      .filter((m) => !protectedAdminMacs.has(m) && !activeTimerMacs.has(m));
 
     // Leaving work mode (whether to gaming or normal) always unblocks Work-mode NextDNS apps.
     if (prevMode === "work" && mode !== "work" && this.nextdns) {
@@ -879,51 +962,19 @@ export class WifiService {
       uploadKBps?: number;
     },
   ): Promise<DeviceTimer> {
-    if (!Number.isFinite(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1440) {
-      throw new Error("Timer duration must be between 1 and 1440 minutes");
-    }
     const normalized = normalizeMac(mac);
-    const acl = await this.router.getAccessControl();
-    if (this.getProtectedAdminMacs(acl.adminMac).has(normalized)) {
-      throw new Error("Refusing to add a timer to an admin device");
-    }
-    const existing = this.store.listTimers().find((t) => t.mac === normalized);
-    // Revert opposite-kind prior timer before applying the new one so old block/cap is never stranded.
-    if (existing && existing.kind !== input.kind) {
-      if (existing.kind === "block") {
-        await this.unblockDevice(normalized);
-      } else {
-        await this.clearDeviceSpeedLimit(normalized);
-      }
-    }
-
-    const expiresAt = new Date(Date.now() + Math.round(input.durationMinutes) * 60_000).toISOString();
-
     if (input.kind === "block") {
-      await this.blockDevice(normalized);
-      const timer: DeviceTimer = {
-        mac: normalized,
-        kind: "block",
-        downloadKBps: null,
-        uploadKBps: null,
-        expiresAt,
-      };
-      this.store.setTimer(timer);
-      return timer;
+      await this.blockDevices([normalized], { durationMinutes: input.durationMinutes });
+    } else {
+      const down = validateSpeedKBps(input.downloadKBps ?? 100);
+      const up = validateSpeedKBps(input.uploadKBps ?? 50);
+      await this.setDevicesSpeedLimit(
+        [normalized],
+        { downloadKBps: down, uploadKBps: up },
+        { durationMinutes: input.durationMinutes },
+      );
     }
-
-    const down = validateSpeedKBps(input.downloadKBps ?? 100);
-    const up = validateSpeedKBps(input.uploadKBps ?? 50);
-    await this.setDeviceSpeedLimit(normalized, { downloadKBps: down, uploadKBps: up });
-    const timer: DeviceTimer = {
-      mac: normalized,
-      kind: "limit",
-      downloadKBps: down,
-      uploadKBps: up,
-      expiresAt,
-    };
-    this.store.setTimer(timer);
-    return timer;
+    return this.store.listTimers().find((t) => t.mac === normalized)!;
   }
 
   async clearDeviceTimer(mac: string): Promise<void> {

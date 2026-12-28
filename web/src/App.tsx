@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Lock, Moon, RefreshCw, Sun, Unlock, Wifi, WifiOff } from "lucide-react";
+import { Lock, Moon, RefreshCw, Sun, Unlock, WifiOff } from "lucide-react";
 import {
   api,
   setUnauthorizedHandler,
@@ -7,7 +7,8 @@ import {
   type DashboardView,
   type WifiSettingsView,
 } from "./api";
-import { DevicesView, formatSpeedPair } from "./components/DevicesView";
+import { DevicesView } from "./components/DevicesView";
+import { formatDurationLabel, formatSpeedPair } from "./components/SpeedDurationControl";
 import { SitesView } from "./components/SitesView";
 import { StatusView } from "./components/StatusView";
 import { WifiView } from "./components/WifiView";
@@ -216,8 +217,8 @@ export function App() {
       <div className="pin-gate">
         <form className="pin-card" onSubmit={(e) => void handlePinLogin(e)}>
           <div className="brand-group" style={{ marginBottom: 16 }}>
-            <div className="signal-mark" aria-hidden="true">
-              <Wifi size={18} />
+            <div className="app-icon-tile" aria-hidden="true">
+              <img src="/icon-192.png" alt="" />
             </div>
             <div>
               <h1 className="scope-title">Wi-Fi Control</h1>
@@ -257,36 +258,36 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <header className="scope-header">
-        <div className="scope-inner">
-          <div className="scope-top">
+      <header className="cc-header">
+        <div className="cc-header-inner">
+          <div className="cc-header-top">
             <div className="brand-group">
-              <div className={`signal-mark ${dashboard && !reachable ? "offline" : ""}`} aria-hidden="true">
-                {dashboard && !reachable ? <WifiOff size={18} /> : <Wifi size={18} />}
+              <div className="app-icon-tile" aria-hidden="true">
+                {dashboard && !reachable ? <WifiOff size={17} /> : <img src="/icon-192.png" alt="" />}
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <h1 className="scope-title">{wifiData?.ssid || "Wi-Fi Control"}</h1>
                 <div className="scope-meta">
-                  <span>
-                    <span className={`live-dot ${dashboard && !reachable ? "offline" : ""}`} />
-                    {dashboard ? (reachable ? dashboard.routerHost : "Modem unreachable") : "Connecting…"}
-                  </span>
-                  {dashboard && reachable && (
-                    <>
-                      {dashboard.telemetry && (
-                        <span>
-                          {dashboard.telemetry.networkType || "LTE"}
-                          {dashboard.telemetry.band ? ` B${dashboard.telemetry.band}` : ""} ·{" "}
-                          {dashboard.telemetry.signalBars}/5 ·{" "}
-                          {Math.round(dashboard.telemetry.rxBytesPerSec / 1024)}↓{" "}
-                          {Math.round(dashboard.telemetry.txBytesPerSec / 1024)}↑ KB/s
-                        </span>
-                      )}
-                      <span>{onlineCount} online</span>
-                      <span>
-                        {dashboard.slots.rateLimitUsed}/{dashboard.slots.rateLimitMax} caps
-                      </span>
-                    </>
+                  <span className={`live-dot ${dashboard && !reachable ? "danger" : ""}`} />
+                  {dashboard ? (
+                    reachable ? (
+                      <>
+                        {dashboard.telemetry && (
+                          <span>
+                            {dashboard.telemetry.networkType || "LTE"}
+                            {dashboard.telemetry.band ? ` B${dashboard.telemetry.band}` : ""} ·{" "}
+                            {dashboard.telemetry.signalBars}/5 ·{" "}
+                            {Math.round(dashboard.telemetry.rxBytesPerSec / 1024)}↓{" "}
+                            {Math.round(dashboard.telemetry.txBytesPerSec / 1024)}↑ KB/s
+                          </span>
+                        )}
+                        <span>{onlineCount} online</span>
+                      </>
+                    ) : (
+                      <span>Modem unreachable</span>
+                    )
+                  ) : (
+                    <span>Connecting…</span>
                   )}
                 </div>
               </div>
@@ -301,11 +302,11 @@ export function App() {
                 onClick={() => void handleToggleLock()}
               >
                 {dashboard?.wifiLocked ? (
-                  <Lock size={14} aria-hidden="true" />
+                  <Lock size={13} aria-hidden="true" />
                 ) : (
-                  <Unlock size={14} aria-hidden="true" />
+                  <Unlock size={13} aria-hidden="true" />
                 )}
-                <span>{dashboard?.wifiLocked ? "Wi-Fi Locked" : "Lock Wi-Fi"}</span>
+                <span>{dashboard?.wifiLocked ? "Locked" : "Lock Wi-Fi"}</span>
               </button>
 
               <button
@@ -320,7 +321,7 @@ export function App() {
                   if (tab === "wifi") void refreshWifi();
                 }}
               >
-                <RefreshCw size={15} className={refreshing ? "spin" : ""} aria-hidden="true" />
+                <RefreshCw size={14} className={refreshing ? "spin" : ""} aria-hidden="true" />
               </button>
 
               <button
@@ -331,18 +332,18 @@ export function App() {
                 onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
               >
                 {theme === "dark" ? (
-                  <Sun size={15} aria-hidden="true" />
+                  <Sun size={14} aria-hidden="true" />
                 ) : (
-                  <Moon size={15} aria-hidden="true" />
+                  <Moon size={14} aria-hidden="true" />
                 )}
               </button>
             </div>
           </div>
 
-          <nav className="tab-bar" role="tablist" aria-label="Wi-Fi sections">
+          <nav className="segmented-control" role="tablist" aria-label="Wi-Fi sections">
             <button
               type="button"
-              className="tab-btn"
+              className="seg-btn"
               role="tab"
               aria-selected={tab === "devices"}
               onClick={() => setTab("devices")}
@@ -354,7 +355,7 @@ export function App() {
             </button>
             <button
               type="button"
-              className="tab-btn"
+              className="seg-btn"
               role="tab"
               aria-selected={tab === "sites"}
               onClick={() => setTab("sites")}
@@ -364,7 +365,7 @@ export function App() {
             </button>
             <button
               type="button"
-              className="tab-btn"
+              className="seg-btn"
               role="tab"
               aria-selected={tab === "wifi"}
               onClick={() => setTab("wifi")}
@@ -373,12 +374,12 @@ export function App() {
             </button>
             <button
               type="button"
-              className="tab-btn"
+              className="seg-btn"
               role="tab"
               aria-selected={tab === "status"}
               onClick={() => setTab("status")}
             >
-              <span>Status</span>
+              <span>Modem</span>
             </button>
           </nav>
         </div>
@@ -464,8 +465,8 @@ export function App() {
                 mac,
                 () => api.setDeviceTimer(mac, payload),
                 payload.kind === "block"
-                  ? `Paused for ${payload.durationMinutes}m`
-                  : `Timed speed cap set (${payload.durationMinutes}m)`,
+                  ? `Paused ${formatDurationLabel(payload.durationMinutes)}`
+                  : `Timed speed cap set ${formatDurationLabel(payload.durationMinutes)}`,
               )
             }
             onClearTimer={(mac) =>
@@ -481,11 +482,16 @@ export function App() {
             onClearSchedule={(mac) =>
               runDeviceAction(mac, () => api.clearDeviceSchedule(mac), "Quiet hours removed")
             }
-            onBatchBlock={async (macs) => {
+            onBatchBlock={async (macs, durationMinutes) => {
               setBusyGlobal(true);
               try {
-                await api.batchBlockDevices(macs);
-                showToast(`Blocked ${macs.length} ${macs.length === 1 ? "device" : "devices"}`);
+                await api.batchBlockDevices(macs, durationMinutes);
+                const noun = macs.length === 1 ? "device" : "devices";
+                showToast(
+                  durationMinutes
+                    ? `Paused ${macs.length} ${noun} ${formatDurationLabel(durationMinutes)}`
+                    : `Blocked ${macs.length} ${noun}`,
+                );
                 await refreshDashboard(true);
                 return true;
               } catch (err) {
@@ -509,18 +515,20 @@ export function App() {
                 setBusyGlobal(false);
               }
             }}
-            onBatchSetSpeedKBps={async (macs, downKBps, upKBps) => {
+            onBatchSetSpeedKBps={async (macs, downKBps, upKBps, durationMinutes) => {
               setBusyGlobal(true);
               try {
                 const res = await api.batchSetSpeedLimit(macs, {
                   downloadKBps: downKBps,
                   uploadKBps: upKBps,
+                  durationMinutes,
                 });
                 if (res.overflowMacs.length > 0) {
                   showToast("Saved, but all 10 router speed-limit slots are full", true);
                 } else {
+                  const noun = macs.length === 1 ? "device" : "devices";
                   showToast(
-                    `Applied ${formatSpeedPair(downKBps, upKBps)} to ${macs.length} ${macs.length === 1 ? "device" : "devices"}`,
+                    `Capped ${macs.length} ${noun} to ${formatSpeedPair(downKBps, upKBps)} ${formatDurationLabel(durationMinutes ?? null)}`,
                   );
                 }
                 await refreshDashboard(true);

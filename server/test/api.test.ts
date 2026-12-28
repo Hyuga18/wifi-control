@@ -658,4 +658,105 @@ describe("HTTP API & WifiService integration", () => {
     });
     expect(limitAfter.status).toBe(200);
   });
+
+  it("supports timed batch speed limits, timed batch blocks, and clears old limit timer on permanent cap", async () => {
+    const { app, router, service } = setup();
+    await app.request("/api/dashboard");
+
+    const macA = "AA:BB:CC:DD:EE:03";
+    const macB = "AA:BB:CC:DD:EE:04";
+
+    // 1. Batch timed speed limit (45 minutes) applies speed caps AND timers, then auto-expires
+    const batchTimedLimit = await app.request("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        macs: [macA, macB],
+        downloadKBps: 150,
+        uploadKBps: 75,
+        durationMinutes: 45,
+      }),
+    });
+    expect(batchTimedLimit.status).toBe(200);
+    expect((await router.getRateLimits()).rules.length).toBe(2);
+    const dashAfterTimed = await (await app.request("/api/dashboard")).json();
+    expect(dashAfterTimed.online.find((d: { mac: string }) => d.mac === macA).timer?.kind).toBe("limit");
+    expect(dashAfterTimed.online.find((d: { mac: string }) => d.mac === macB).timer?.kind).toBe("limit");
+
+    // 2. Setting a permanent speed limit on macA clears its old limit timer so it survives past 45m
+    const permRes = await app.request(`/api/devices/${encodeURIComponent(macA)}/speed-limit`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ downloadKBps: 250, uploadKBps: 100 }),
+    });
+    expect(permRes.status).toBe(200);
+
+    await service.tickAutomations(new Date(Date.now() + 46 * 60_000));
+    const rulesAfterTick = (await router.getRateLimits()).rules;
+    expect(rulesAfterTick.length).toBe(1);
+    expect(rulesAfterTick[0].downloadKBps).toBe(250);
+
+    // 3. Batch timed block (30 minutes) blocks both devices and auto-unblocks on expiry
+    const batchTimedBlock = await app.request("/api/devices/batch/block", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: [macA, macB], durationMinutes: 30 }),
+    });
+    expect(batchTimedBlock.status).toBe(200);
+    expect((await router.getAccessControl()).blacklist).toEqual([macA, macB]);
+    await service.tickAutomations(new Date(Date.now() + 31 * 60_000));
+    expect((await router.getAccessControl()).blacklist).toEqual([]);
+
+    // 4. Work/Gaming -> Normal preserves active limit timers instead of deleting them
+    await app.request(`/api/devices/${encodeURIComponent(macA)}/timer`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "limit", durationMinutes: 60, downloadKBps: 200, uploadKBps: 100 }),
+    });
+    await app.request("/api/mode", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "work" }),
+    });
+    await app.request("/api/mode", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "normal" }),
+    });
+    const dashAfterMode = await (await app.request("/api/dashboard")).json();
+    const devA = dashAfterMode.online.find((d: { mac: string }) => d.mac === macA);
+    expect(devA.timer?.kind).toBe("limit");
+    expect(devA.speedLimit?.downloadKBps).toBe(200);
+
+    // 5. Timed batch block overwrites existing limit timer, and timed batch limit overwrites block timer
+    await app.request("/api/devices/batch/block", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: [macA], durationMinutes: 20 }),
+    });
+    expect((await router.getRateLimits()).rules.length).toBe(0);
+    expect((await router.getAccessControl()).blacklist).toEqual([macA]);
+
+    await app.request("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ macs: [macA], downloadKBps: 125, uploadKBps: 63, durationMinutes: 20 }),
+    });
+    expect((await router.getAccessControl()).blacklist).toEqual([]);
+    expect((await router.getRateLimits()).rules.length).toBe(1);
+
+    // 6. Clearing speed limit removes matching limit timer; manual unblock removes matching block timer
+    await app.request(`/api/devices/${encodeURIComponent(macA)}/speed-limit`, { method: "DELETE" });
+    const dashCleared = await (await app.request("/api/dashboard")).json();
+    expect(dashCleared.online.find((d: { mac: string }) => d.mac === macA).timer).toBeNull();
+
+    await app.request(`/api/devices/${encodeURIComponent(macB)}/timer`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "block", durationMinutes: 20 }),
+    });
+    await app.request(`/api/devices/${encodeURIComponent(macB)}/unblock`, { method: "POST" });
+    const dashUnblocked = await (await app.request("/api/dashboard")).json();
+    expect(dashUnblocked.online.find((d: { mac: string }) => d.mac === macB).timer).toBeNull();
+  });
 });

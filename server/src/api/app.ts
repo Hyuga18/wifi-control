@@ -74,16 +74,23 @@ const batchMacsSchema = z.object({
   macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
 });
 
+const timedBatchMacsSchema = z.object({
+  macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
+  durationMinutes: z.number().int().min(1).max(1440).optional(),
+});
+
 const batchSpeedLimitSchema = z.union([
   z.object({
     macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
     downloadKBps: z.number().min(1).max(1_000_000),
     uploadKBps: z.number().min(1).max(1_000_000),
+    durationMinutes: z.number().int().min(1).max(1440).optional(),
   }),
   z.object({
     macs: z.array(z.string().min(1)).min(1, "Select at least one device").max(32),
     downloadMbps: z.number().positive().max(1000),
     uploadMbps: z.number().positive().max(1000),
+    durationMinutes: z.number().int().min(1).max(1440).optional(),
   }),
 ]);
 
@@ -233,12 +240,14 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
 
   // Register batch device routes before :mac parameterized routes.
   app.post("/api/devices/batch/block", async (c) => {
-    const parsed = batchMacsSchema.safeParse(await c.req.json().catch(() => null));
+    const parsed = timedBatchMacsSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch request" }, 400);
     }
     try {
-      await service.blockDevices(parsed.data.macs);
+      await service.blockDevices(parsed.data.macs, {
+        durationMinutes: parsed.data.durationMinutes,
+      });
       return c.json({ ok: true, count: parsed.data.macs.length });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to block devices" }, 400);
@@ -264,8 +273,8 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
       return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid batch speed limit" }, 400);
     }
     try {
-      const { macs, ...speed } = parsed.data;
-      const result = await service.setDevicesSpeedLimit(macs, speed);
+      const { macs, durationMinutes, ...speed } = parsed.data;
+      const result = await service.setDevicesSpeedLimit(macs, speed, { durationMinutes });
       return c.json({ ok: true, count: macs.length, ...result });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to set batch speed limits" }, 400);
