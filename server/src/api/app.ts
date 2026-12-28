@@ -32,6 +32,7 @@ function pinsMatch(expected: string, actual: string): boolean {
 const renameSchema = z.object({
   nickname: z.string().max(64).nullable().optional(),
   known: z.boolean().optional(),
+  isAdmin: z.boolean().optional(),
 });
 
 const speedLimitSchema = z.union([
@@ -92,6 +93,26 @@ const batchBlockedSitesSchema = z.object({
 
 const batchDeleteSitesSchema = z.object({
   ids: z.array(z.string().min(1).max(253)).min(1).max(50),
+});
+
+const modeSchema = z.object({
+  mode: z.enum(["normal", "work", "gaming"]),
+});
+
+const deviceTimerSchema = z.object({
+  kind: z.enum(["block", "limit"]),
+  durationMinutes: z.number().int().min(1).max(1440),
+  downloadKBps: z.number().min(1).max(1_000_000).optional(),
+  uploadKBps: z.number().min(1).max(1_000_000).optional(),
+});
+
+const deviceScheduleSchema = z.object({
+  kind: z.enum(["block", "limit"]),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "Use HH:MM 24-hour format"),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, "Use HH:MM 24-hour format"),
+  downloadKBps: z.number().min(1).max(1_000_000).optional(),
+  uploadKBps: z.number().min(1).max(1_000_000).optional(),
+  enabled: z.boolean().optional(),
 });
 
 export interface AppOptions {
@@ -271,14 +292,17 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
     }
     try {
       const mac = c.req.param("mac");
+      let device = undefined;
+      if (parsed.data.isAdmin !== undefined) {
+        device = await service.setDeviceAdmin(mac, parsed.data.isAdmin);
+      }
       if (parsed.data.nickname !== undefined) {
-        const updated = service.renameDevice(mac, parsed.data.nickname);
-        return c.json({ device: updated });
+        device = service.renameDevice(mac, parsed.data.nickname);
       }
       if (parsed.data.known) {
         service.acknowledgeDevice(mac);
       }
-      return c.json({ ok: true });
+      return device ? c.json({ device }) : c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Invalid device" }, 400);
     }
@@ -321,6 +345,83 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to remove speed limit" }, 400);
+    }
+  });
+
+  app.put("/api/devices/:mac/timer", async (c) => {
+    const parsed = deviceTimerSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid timer payload" }, 400);
+    }
+    try {
+      const timer = await service.setDeviceTimer(c.req.param("mac"), parsed.data);
+      return c.json({ ok: true, timer });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to set timer" }, 400);
+    }
+  });
+
+  app.delete("/api/devices/:mac/timer", async (c) => {
+    try {
+      await service.clearDeviceTimer(c.req.param("mac"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to clear timer" }, 400);
+    }
+  });
+
+  app.put("/api/devices/:mac/schedule", async (c) => {
+    const parsed = deviceScheduleSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid schedule payload" }, 400);
+    }
+    try {
+      const schedule = await service.setDeviceSchedule(c.req.param("mac"), parsed.data);
+      return c.json({ ok: true, schedule });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to save schedule" }, 400);
+    }
+  });
+
+  app.delete("/api/devices/:mac/schedule", async (c) => {
+    try {
+      await service.clearDeviceSchedule(c.req.param("mac"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to remove schedule" }, 400);
+    }
+  });
+
+  app.put("/api/mode", async (c) => {
+    const parsed = modeSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: "Invalid mode" }, 400);
+    }
+    try {
+      const result = await service.setControlMode(parsed.data.mode);
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to switch mode" }, 400);
+    }
+  });
+
+  app.get("/api/sms", async (c) => {
+    try {
+      const rawLimit = c.req.query("limit");
+      const limit = rawLimit && /^\d+$/.test(rawLimit) ? Math.min(50, Math.max(1, Number(rawLimit))) : 15;
+      const data = await service.getSmsInbox(limit);
+      return c.json(data);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to load SMS inbox" }, 502);
+    }
+  });
+
+  app.post("/api/router/reboot", async (c) => {
+    try {
+      await service.rebootRouter();
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Failed to reboot router" }, 502);
     }
   });
 

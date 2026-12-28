@@ -33,6 +33,7 @@ echo "Compiling native macOS menu-bar app..."
 swiftc -O \
   -framework Cocoa \
   -framework WebKit \
+  -framework UserNotifications \
   "$ROOT_DIR/macos/MenuBarApp.swift" \
   -o "$BIN_PATH"
 
@@ -51,9 +52,9 @@ cat > "$PLIST_PATH" <<EOF
   <key>CFBundleIdentifier</key>
   <string>dev.meinard.wifi-control.menubar</string>
   <key>CFBundleVersion</key>
-  <string>0.2.0</string>
+  <string>0.3.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.0</string>
+  <string>0.3.0</string>
   <key>CFBundleExecutable</key>
   <string>Wi-Fi Control</string>
   <key>CFBundlePackageType</key>

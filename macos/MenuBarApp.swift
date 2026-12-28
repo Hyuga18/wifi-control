@@ -1,5 +1,20 @@
 import Cocoa
+import UserNotifications
 import WebKit
+
+private struct DashboardPollDevice: Decodable {
+    let mac: String
+    let name: String
+    let ip: String
+    let online: Bool
+    let known: Bool
+    let blocked: Bool
+}
+
+private struct DashboardPollResponse: Decodable {
+    let routerReachable: Bool
+    let online: [DashboardPollDevice]
+}
 
 final class PopoverWebViewController: NSViewController, WKNavigationDelegate {
     private let targetURL: URL
@@ -117,15 +132,21 @@ final class PopoverWebViewController: NSViewController, WKNavigationDelegate {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var webVC: PopoverWebViewController!
     private var serverProcess: Process?
+    private var pollTimer: Timer?
+    private var isPollingDevices = false
+    private var pollAuthBackoffUntil: Date = .distantPast
+    private var seenUnknownMacs = Set<String>()
+    private var seededUnknownDevices = false
     private let serverURL = URL(string: "http://127.0.0.1:3480")!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installEditMenu()
+        configureNotifications()
         ensureServerRunning()
 
         webVC = PopoverWebViewController(url: serverURL)
@@ -148,12 +169,129 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.action = #selector(handleStatusClick(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            self?.checkForNewDevices()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.checkForNewDevices()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        pollTimer?.invalidate()
+        pollTimer = nil
         if let proc = serverProcess, proc.isRunning {
             proc.terminate()
         }
+    }
+
+    private func configureNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let button = self.statusItem.button else { return }
+            if !self.popover.isShown {
+                self.togglePopover(button)
+            }
+        }
+        completionHandler()
+    }
+
+    private func readLocalAppPin() -> String? {
+        guard
+            let info = Bundle.main.infoDictionary,
+            let projectDir = info["WifiControlProjectDir"] as? String
+        else { return nil }
+        let envPath = (projectDir as NSString).appendingPathComponent(".env")
+        guard let text = try? String(contentsOfFile: envPath, encoding: .utf8) else { return nil }
+        for line in text.split(whereSeparator: \.isNewline) {
+            var trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("export ") {
+                trimmed = String(trimmed.dropFirst("export ".count)).trimmingCharacters(in: .whitespaces)
+            }
+            guard trimmed.hasPrefix("APP_PIN=") else { continue }
+            var val = String(trimmed.dropFirst("APP_PIN=".count)).trimmingCharacters(in: .whitespaces)
+            if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")),
+               val.count >= 2 {
+                val = String(val.dropFirst().dropLast())
+            } else if let commentIdx = val.firstIndex(of: "#") {
+                val = String(val[..<commentIdx]).trimmingCharacters(in: .whitespaces)
+            }
+            return val.isEmpty ? nil : val
+        }
+        return nil
+    }
+
+    private func checkForNewDevices() {
+        guard !isPollingDevices, Date() >= pollAuthBackoffUntil else { return }
+        isPollingDevices = true
+        var req = URLRequest(url: serverURL.appendingPathComponent("api/dashboard"))
+        req.timeoutInterval = 5.0
+        if let pin = readLocalAppPin() {
+            req.setValue(pin, forHTTPHeaderField: "X-App-Pin")
+        }
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, _ in
+            guard let self else { return }
+            defer {
+                DispatchQueue.main.async { self.isPollingDevices = false }
+            }
+            guard let http = response as? HTTPURLResponse else { return }
+            if http.statusCode == 401 || http.statusCode == 429 {
+                DispatchQueue.main.async {
+                    self.pollAuthBackoffUntil = Date().addingTimeInterval(300)
+                }
+                return
+            }
+            guard
+                http.statusCode == 200,
+                let data,
+                let payload = try? JSONDecoder().decode(DashboardPollResponse.self, from: data),
+                payload.routerReachable
+            else { return }
+
+            let unknowns = payload.online.filter { !$0.known && !$0.blocked }
+            DispatchQueue.main.async {
+                if !self.seededUnknownDevices {
+                    self.seededUnknownDevices = true
+                    self.seenUnknownMacs = Set(unknowns.map { $0.mac })
+                    return
+                }
+                for dev in unknowns where !self.seenUnknownMacs.contains(dev.mac) {
+                    self.seenUnknownMacs.insert(dev.mac)
+                    self.postUnknownDeviceNotification(dev)
+                }
+            }
+        }.resume()
+    }
+
+    private func postUnknownDeviceNotification(_ dev: DashboardPollDevice) {
+        let content = UNMutableNotificationContent()
+        content.title = "New Wi-Fi device joined"
+        content.body = "\(dev.name) (\(dev.ip.isEmpty ? dev.mac : dev.ip)) connected to your Wi-Fi."
+        content.sound = .default
+        let req = UNNotificationRequest(
+            identifier: "unknown-\(dev.mac)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
     // Accessory apps have no default menu bar, so wire standard Edit shortcuts for WKWebView inputs.

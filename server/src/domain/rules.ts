@@ -15,6 +15,7 @@ export const MANAGED_COMMENT_PREFIX = "wc:";
 
 const MAC_REGEX = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
 const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const HHMM_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export function isValidIpv4(ip: string): boolean {
   const parts = ip.trim().split(".");
@@ -101,29 +102,44 @@ export function parseRateLimitRule(index: number, raw: string | null | undefined
   return { index, ipAddress, downloadKBps, uploadKBps, comment };
 }
 
+function toNormalizedMacSet(input: string | Iterable<string> | null | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!input) return out;
+  if (typeof input === "string") {
+    const n = tryNormalizeMac(input);
+    if (n) out.add(n);
+    return out;
+  }
+  for (const raw of input) {
+    const n = tryNormalizeMac(raw);
+    if (n) out.add(n);
+  }
+  return out;
+}
+
 export function validateBlockDevice(
   targetMac: string,
   currentBlacklist: string[],
-  adminMac: string | null,
+  protectedMacs: string | Iterable<string> | null,
 ): string[] {
-  return validateBlockDevices([targetMac], currentBlacklist, adminMac);
+  return validateBlockDevices([targetMac], currentBlacklist, protectedMacs);
 }
 
 export function validateBlockDevices(
   targetMacs: string[],
   currentBlacklist: string[],
-  adminMac: string | null,
+  protectedMacs: string | Iterable<string> | null,
 ): string[] {
   if (targetMacs.length === 0) {
     throw new Error("Select at least one device to block");
   }
-  const normalizedAdmin = tryNormalizeMac(adminMac);
+  const protectedSet = toNormalizedMacSet(protectedMacs);
   const next = new Set(currentBlacklist.map(normalizeMac));
 
   for (const raw of targetMacs) {
     const normalizedTarget = normalizeMac(raw);
-    if (normalizedAdmin && normalizedTarget === normalizedAdmin) {
-      throw new Error("Refusing to block your own device so you don't lock yourself out");
+    if (protectedSet.has(normalizedTarget)) {
+      throw new Error("Refusing to block an admin device so you don't lock yourself out");
     }
     next.add(normalizedTarget);
   }
@@ -147,12 +163,17 @@ export function buildWhitelistForLock(
   approvedMacs: string[],
   onlineMacs: string[],
   adminMac: string | null,
+  extraProtectedMacs: Iterable<string> = [],
 ): string[] {
   const normalizedAdmin = tryNormalizeMac(adminMac);
   if (!normalizedAdmin) {
     throw new Error("Cannot lock Wi-Fi because your admin device MAC could not be verified");
   }
   const set = new Set<string>([normalizedAdmin]);
+  for (const m of extraProtectedMacs) {
+    const n = tryNormalizeMac(m);
+    if (n) set.add(n);
+  }
   for (const m of approvedMacs) {
     const n = tryNormalizeMac(m);
     if (n) set.add(n);
@@ -321,4 +342,59 @@ export function parseBatchDomains(rawList: string[]): string[] {
     throw new Error("Enter at least one valid website domain");
   }
   return result;
+}
+
+/**
+ * Decodes ZLT S10G UCS-2 / UTF-16BE hex-encoded SMS payloads into readable text.
+ * Falls back to raw text if the payload is not valid 4-hex-char code units.
+ */
+export function decodeSmsContent(raw: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (trimmed.length >= 4 && trimmed.length % 4 === 0 && /^[0-9a-fA-F]+$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, "hex");
+    buf.swap16();
+    return buf.toString("utf16le").replace(/\0+$/g, "");
+  }
+  return trimmed;
+}
+
+/**
+ * Parses ZLT S10G SMS timestamps like "26,12,25,21,54,51,+32" into "2026-12-25 21:54:51".
+ */
+export function parseSmsDate(raw: string): string {
+  const parts = raw.split(",").map((s) => s.trim());
+  if (parts.length < 6) return raw;
+  const [yy, mm, dd, hh, min, ss] = parts;
+  if (!yy || !mm || !dd || !hh || !min || !ss) return raw;
+  const year = yy.length === 2 ? `20${yy}` : yy;
+  return `${year}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")} ${hh.padStart(2, "0")}:${min.padStart(2, "0")}:${ss.padStart(2, "0")}`;
+}
+
+export function validateHHMM(value: string): string {
+  const trimmed = value.trim();
+  if (!HHMM_REGEX.test(trimmed)) {
+    throw new Error(`Invalid time "${value}" (expected HH:MM in 24-hour format)`);
+  }
+  return trimmed;
+}
+
+/**
+ * Checks whether local time `now` falls inside [startTime, endTime), supporting overnight windows (e.g. 23:00 -> 06:00).
+ */
+export function isScheduleActiveAt(startTime: string, endTime: string, now: Date): boolean {
+  const startMatch = HHMM_REGEX.exec(startTime);
+  const endMatch = HHMM_REGEX.exec(endTime);
+  if (!startMatch || !endMatch) return false;
+
+  const startMin = Number(startMatch[1]) * 60 + Number(startMatch[2]);
+  const endMin = Number(endMatch[1]) * 60 + Number(endMatch[2]);
+  if (startMin === endMin) return false;
+
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin < endMin;
+  }
+  // Overnight window (e.g. 23:00 to 06:00)
+  return nowMin >= startMin || nowMin < endMin;
 }

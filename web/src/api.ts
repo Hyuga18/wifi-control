@@ -1,3 +1,26 @@
+export type ControlMode = "normal" | "work" | "gaming";
+
+export interface RouterTelemetry {
+  networkType: string;
+  provider: string;
+  signalBars: number;
+  rsrpDbm: number | null;
+  band: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  monthlyRxBytes: number;
+  monthlyTxBytes: number;
+  smsUnread: number;
+}
+
+export interface SmsMessage {
+  id: string;
+  sender: string;
+  body: string;
+  date: string;
+  unread: boolean;
+}
+
 export interface DeviceView {
   mac: string;
   name: string;
@@ -8,6 +31,7 @@ export interface DeviceView {
   online: boolean;
   known: boolean;
   isAdmin: boolean;
+  isHost: boolean;
   blocked: boolean;
   firstSeenAt: string;
   lastSeenAt: string;
@@ -18,6 +42,20 @@ export interface DeviceView {
     uploadKBps: number;
     enforced: boolean;
   } | null;
+  timer: {
+    kind: "block" | "limit";
+    expiresAt: string;
+    remainingMinutes: number;
+  } | null;
+  schedule: {
+    kind: "block" | "limit";
+    startTime: string;
+    endTime: string;
+    downloadKBps: number | null;
+    uploadKBps: number | null;
+    enabled: boolean;
+    activeNow: boolean;
+  } | null;
 }
 
 export interface DashboardView {
@@ -25,6 +63,8 @@ export interface DashboardView {
   routerHost: string;
   error: string | null;
   firmware: string;
+  mode: ControlMode;
+  telemetry: RouterTelemetry | null;
   capabilities: {
     firmware: string;
     macFilter: boolean;
@@ -122,6 +162,11 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ known: true }),
     }),
+  setDeviceAdmin: (mac: string, isAdmin: boolean) =>
+    request(`/api/devices/${encodeURIComponent(mac)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ isAdmin }),
+    }),
   blockDevice: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/block`, { method: "POST" }),
   unblockDevice: (mac: string) =>
@@ -195,4 +240,39 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ password }),
     }),
+
+  setMode: (mode: ControlMode) =>
+    request<{ ok: true; mode: ControlMode; affectedDevices: number; overflowMacs: string[] }>("/api/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  setDeviceTimer: (
+    mac: string,
+    payload: { kind: "block" | "limit"; durationMinutes: number; downloadKBps?: number; uploadKBps?: number },
+  ) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/timer`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  clearDeviceTimer: (mac: string) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/timer`, { method: "DELETE" }),
+  setDeviceSchedule: (
+    mac: string,
+    payload: {
+      kind: "block" | "limit";
+      startTime: string;
+      endTime: string;
+      downloadKBps?: number;
+      uploadKBps?: number;
+      enabled?: boolean;
+    },
+  ) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/schedule`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  clearDeviceSchedule: (mac: string) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/schedule`, { method: "DELETE" }),
+  getSmsInbox: (limit = 12) => request<{ messages: SmsMessage[] }>(`/api/sms?limit=${limit}`),
+  rebootRouter: () => request<{ ok: true }>("/api/router/reboot", { method: "POST" }),
 };

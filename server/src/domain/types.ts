@@ -49,6 +49,48 @@ export interface UrlFilterRule {
   domain: string;
 }
 
+export interface RouterTelemetry {
+  networkType: string;
+  provider: string;
+  signalBars: number;
+  rsrpDbm: number | null;
+  band: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  monthlyRxBytes: number;
+  monthlyTxBytes: number;
+  smsUnread: number;
+}
+
+export interface SmsMessage {
+  id: string;
+  sender: string;
+  body: string;
+  date: string;
+  unread: boolean;
+}
+
+export type ControlMode = "normal" | "work" | "gaming";
+
+export interface DeviceTimer {
+  mac: string;
+  kind: "block" | "limit";
+  downloadKBps: number | null;
+  uploadKBps: number | null;
+  expiresAt: string;
+}
+
+export interface DeviceSchedule {
+  mac: string;
+  kind: "block" | "limit";
+  downloadKBps: number | null;
+  uploadKBps: number | null;
+  startTime: string;
+  endTime: string;
+  enabled: boolean;
+  enforced?: boolean;
+}
+
 export interface RouterCapabilities {
   firmware: string;
   macFilter: boolean;
@@ -84,4 +126,7 @@ export interface RouterAdapter {
   deleteUrlFilters(indexes: number[]): Promise<void>;
   getWifiConfig(): Promise<WifiConfig>;
   setWifiPassword(newPassword: string): Promise<void>;
+  getTelemetry(): Promise<RouterTelemetry>;
+  getSmsInbox(limit?: number): Promise<SmsMessage[]>;
+  reboot(): Promise<void>;
 }

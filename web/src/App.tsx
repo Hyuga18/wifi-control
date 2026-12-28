@@ -273,6 +273,15 @@ export function App() {
                   </span>
                   {dashboard && reachable && (
                     <>
+                      {dashboard.telemetry && (
+                        <span>
+                          {dashboard.telemetry.networkType || "LTE"}
+                          {dashboard.telemetry.band ? ` B${dashboard.telemetry.band}` : ""} ·{" "}
+                          {dashboard.telemetry.signalBars}/5 ·{" "}
+                          {Math.round(dashboard.telemetry.rxBytesPerSec / 1024)}↓{" "}
+                          {Math.round(dashboard.telemetry.txBytesPerSec / 1024)}↑ KB/s
+                        </span>
+                      )}
                       <span>{onlineCount} online</span>
                       <span>
                         {dashboard.slots.rateLimitUsed}/{dashboard.slots.rateLimitMax} caps
@@ -405,6 +414,15 @@ export function App() {
             onAcknowledge={(mac) =>
               runDeviceAction(mac, () => api.acknowledgeDevice(mac), "Marked device as known")
             }
+            onSetAdmin={(mac, isAdmin) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceAdmin(mac, isAdmin),
+                isAdmin
+                  ? "Marked as admin — protected from limits, blocks, and modes"
+                  : "Removed admin protection",
+              )
+            }
             onBlock={(mac) => runDeviceAction(mac, () => api.blockDevice(mac), "Device blocked")}
             onUnblock={(mac) =>
               runDeviceAction(mac, () => api.unblockDevice(mac), "Device unblocked")
@@ -418,6 +436,50 @@ export function App() {
             }
             onClearSpeed={(mac) =>
               runDeviceAction(mac, () => api.clearSpeedLimit(mac), "Speed cap removed")
+            }
+            onSetMode={async (mode) => {
+              setBusyGlobal(true);
+              try {
+                const res = await api.setMode(mode);
+                const noun = res.affectedDevices === 1 ? "device" : "devices";
+                const label =
+                  res.overflowMacs.length > 0
+                    ? "Mode applied, but all 10 router speed-limit slots are full"
+                    : mode === "work"
+                      ? `Work mode on (${res.affectedDevices} ${noun} capped to 100 KB/s)`
+                      : mode === "gaming"
+                        ? `Gaming mode on (${res.affectedDevices} ${noun} capped to 50 KB/s)`
+                        : "Normal mode restored";
+                showToast(label, res.overflowMacs.length > 0);
+                await refreshDashboard(true);
+                setSitesData(null);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Failed to switch mode", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onSetTimer={(mac, payload) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceTimer(mac, payload),
+                payload.kind === "block"
+                  ? `Paused for ${payload.durationMinutes}m`
+                  : `Timed speed cap set (${payload.durationMinutes}m)`,
+              )
+            }
+            onClearTimer={(mac) =>
+              runDeviceAction(mac, () => api.clearDeviceTimer(mac), "Timer cancelled")
+            }
+            onSetSchedule={(mac, payload) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceSchedule(mac, payload),
+                `Quiet hours saved (${payload.startTime}–${payload.endTime})`,
+              )
+            }
+            onClearSchedule={(mac) =>
+              runDeviceAction(mac, () => api.clearDeviceSchedule(mac), "Quiet hours removed")
             }
             onBatchBlock={async (macs) => {
               setBusyGlobal(true);
@@ -596,6 +658,18 @@ export function App() {
           <StatusView
             dashboard={dashboard}
             pinRequired={pinRequired}
+            busy={busyGlobal}
+            onReboot={async () => {
+              setBusyGlobal(true);
+              try {
+                await api.rebootRouter();
+                showToast("Modem rebooting — Wi-Fi will return in ~60s");
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Reboot failed", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
             onLogout={async () => {
               try {
                 await api.logout();

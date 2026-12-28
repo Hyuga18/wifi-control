@@ -63,12 +63,15 @@ const server = serve({ fetch: app.fetch, hostname: host, port }, (info) => {
   );
 });
 
-// Periodically reconcile MAC-based speed limits against current DHCP IPs.
-const reconcileTimer = setInterval(() => {
-  service.reconcileSpeedLimits().catch(() => {
-    // Silent retry on next tick if router is temporarily unreachable.
-  });
-}, 20_000);
+// Run timers/schedules first, then reconcile MAC-based speed limits sequentially.
+const runBackgroundTick = () => {
+  service
+    .tickAutomations()
+    .catch(() => {})
+    .then(() => service.reconcileSpeedLimits().catch(() => {}));
+};
+runBackgroundTick();
+const reconcileTimer = setInterval(runBackgroundTick, 20_000);
 reconcileTimer.unref();
 
 // Refresh NextDNS Linked IP on startup and every 15 minutes when configured.

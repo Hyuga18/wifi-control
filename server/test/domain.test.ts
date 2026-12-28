@@ -4,6 +4,8 @@ import {
   MAX_RATE_LIMIT_RULES,
   MAX_URL_FILTER_RULES,
   buildWhitelistForLock,
+  decodeSmsContent,
+  isScheduleActiveAt,
   kbpsToMbps,
   mbpsToKBps,
   normalizeBlockedDomain,
@@ -11,6 +13,7 @@ import {
   parseBatchDomains,
   parseMacList,
   parseRateLimitRule,
+  parseSmsDate,
   parseUrlFilterList,
   reconcileRateLimits,
   validateAddBlockedDomain,
@@ -89,8 +92,11 @@ describe("rate limit rule parsing", () => {
 describe("anti-lockout & MAC filter validation", () => {
   const adminMac = "AA:AA:AA:AA:AA:AA";
 
-  it("refuses to block the admin device itself", () => {
-    expect(() => validateBlockDevice(adminMac, [], adminMac)).toThrow(/own device|lock yourself out/i);
+  it("refuses to block the admin device itself or any extra protected admin device", () => {
+    expect(() => validateBlockDevice(adminMac, [], adminMac)).toThrow(/admin|own device|lock yourself out/i);
+    expect(() =>
+      validateBlockDevices(["11:22:33:44:55:66", "BB:BB:BB:BB:BB:BB"], [], [adminMac, "BB:BB:BB:BB:BB:BB"]),
+    ).toThrow(/admin|own device|lock yourself out/i);
   });
 
   it("enforces the 10-entry ZLT S10G blacklist cap", () => {
@@ -108,9 +114,15 @@ describe("anti-lockout & MAC filter validation", () => {
     ]);
   });
 
-  it("builds a lock-Wi-Fi whitelist that always includes the admin Mac", () => {
-    const list = buildWhitelistForLock(["11:22:33:44:55:66"], ["22:33:44:55:66:77"], adminMac);
+  it("builds a lock-Wi-Fi whitelist that always includes the admin Mac and extra protected admin MACs", () => {
+    const list = buildWhitelistForLock(
+      ["11:22:33:44:55:66"],
+      ["22:33:44:55:66:77"],
+      adminMac,
+      ["BB:BB:BB:BB:BB:BB"],
+    );
     expect(list).toContain(adminMac);
+    expect(list).toContain("BB:BB:BB:BB:BB:BB");
     expect(list).toContain("11:22:33:44:55:66");
     expect(list).toContain("22:33:44:55:66:77");
   });
@@ -262,6 +274,26 @@ describe("website blocking rules", () => {
     expect(() => parseBatchDomains(["   ,  "])).toThrow(/at least one/i);
     expect(() =>
       validateBlockDevices(["11:22:33:44:55:66", "AA:AA:AA:AA:AA:AA"], [], "AA:AA:AA:AA:AA:AA"),
-    ).toThrow(/own device/i);
+    ).toThrow(/admin device/i);
+  });
+});
+
+describe("SMS decoding and quiet-hours schedules", () => {
+  it("decodes UTF-16BE hex SMS payloads and router timestamps", () => {
+    expect(decodeSmsContent("0047004F004D004F0021")).toBe("GOMO!");
+    expect(decodeSmsContent("Plain text fallback")).toBe("Plain text fallback");
+    expect(parseSmsDate("26,12,25,21,54,51,+32")).toBe("2026-12-25 21:54:51");
+  });
+
+  it("evaluates both daytime and overnight quiet-hours windows accurately", () => {
+    // Overnight 23:00 -> 06:00
+    expect(isScheduleActiveAt("23:00", "06:00", new Date(2026, 11, 28, 23, 30))).toBe(true);
+    expect(isScheduleActiveAt("23:00", "06:00", new Date(2026, 11, 28, 2, 15))).toBe(true);
+    expect(isScheduleActiveAt("23:00", "06:00", new Date(2026, 11, 28, 6, 0))).toBe(false);
+    expect(isScheduleActiveAt("23:00", "06:00", new Date(2026, 11, 28, 14, 0))).toBe(false);
+
+    // Same-day 09:00 -> 17:00
+    expect(isScheduleActiveAt("09:00", "17:00", new Date(2026, 11, 28, 12, 0))).toBe(true);
+    expect(isScheduleActiveAt("09:00", "17:00", new Date(2026, 11, 28, 18, 0))).toBe(false);
   });
 });

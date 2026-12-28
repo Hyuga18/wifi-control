@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { CheckSquare, Gauge, Pencil, Search, ShieldBan, ShieldCheck, Square } from "lucide-react";
-import type { DashboardView, DeviceView } from "../api";
+import { CheckSquare, Clock, Gauge, Pencil, Search, ShieldBan, ShieldCheck, Square } from "lucide-react";
+import type { ControlMode, DashboardView, DeviceView } from "../api";
 
 type FilterKind = "all" | "online" | "new" | "limited" | "blocked";
 
@@ -63,10 +63,28 @@ interface Props {
   onUnlockWifi: () => Promise<void>;
   onRename: (mac: string, nickname: string) => Promise<boolean>;
   onAcknowledge: (mac: string) => Promise<boolean>;
+  onSetAdmin: (mac: string, isAdmin: boolean) => Promise<boolean>;
   onBlock: (mac: string) => Promise<boolean>;
   onUnblock: (mac: string) => Promise<boolean>;
   onSetSpeedKBps: (mac: string, downKBps: number, upKBps: number) => Promise<boolean>;
   onClearSpeed: (mac: string) => Promise<boolean>;
+  onSetMode: (mode: ControlMode) => Promise<void>;
+  onSetTimer: (
+    mac: string,
+    payload: { kind: "block" | "limit"; durationMinutes: number; downloadKBps?: number; uploadKBps?: number },
+  ) => Promise<boolean>;
+  onClearTimer: (mac: string) => Promise<boolean>;
+  onSetSchedule: (
+    mac: string,
+    payload: {
+      kind: "block" | "limit";
+      startTime: string;
+      endTime: string;
+      downloadKBps?: number;
+      uploadKBps?: number;
+    },
+  ) => Promise<boolean>;
+  onClearSchedule: (mac: string) => Promise<boolean>;
   onBatchBlock: (macs: string[]) => Promise<boolean>;
   onBatchUnblock: (macs: string[]) => Promise<boolean>;
   onBatchSetSpeedKBps: (macs: string[], downKBps: number, upKBps: number) => Promise<boolean>;
@@ -80,10 +98,16 @@ export function DevicesView({
   onUnlockWifi,
   onRename,
   onAcknowledge,
+  onSetAdmin,
   onBlock,
   onUnblock,
   onSetSpeedKBps,
   onClearSpeed,
+  onSetMode,
+  onSetTimer,
+  onClearTimer,
+  onSetSchedule,
+  onClearSchedule,
   onBatchBlock,
   onBatchUnblock,
   onBatchSetSpeedKBps,
@@ -94,6 +118,9 @@ export function DevicesView({
   const [speedUnit, setSpeedUnit] = useState<SpeedUnit>("KB/s");
   const [downDraft, setDownDraft] = useState("100");
   const [upDraft, setUpDraft] = useState("50");
+  const [schedStart, setSchedStart] = useState("23:00");
+  const [schedEnd, setSchedEnd] = useState("06:00");
+  const [schedKind, setSchedKind] = useState<"limit" | "block">("limit");
 
   const [filterKind, setFilterKind] = useState<FilterKind>("all");
   const [query, setQuery] = useState("");
@@ -108,12 +135,6 @@ export function DevicesView({
     () => [...dashboard.online, ...dashboard.offline],
     [dashboard.online, dashboard.offline],
   );
-
-  // Drop selected MACs that no longer exist after refresh.
-  useEffect(() => {
-    const valid = new Set(allDevices.map((d) => d.mac));
-    setSelectedMacs((prev) => prev.filter((m) => valid.has(m)));
-  }, [allDevices]);
 
   const matchesFilter = (d: DeviceView): boolean => {
     if (filterKind === "online" && !d.online) return false;
@@ -133,19 +154,21 @@ export function DevicesView({
   const filteredOnline = dashboard.online.filter(matchesFilter);
   const filteredOffline = dashboard.offline.filter(matchesFilter);
   const visibleDevices = [...filteredOnline, ...filteredOffline];
-  const visibleMacKey = visibleDevices.map((d) => d.mac).join(",");
+  const visibleSelectableMacKey = visibleDevices
+    .filter((d) => !d.isAdmin)
+    .map((d) => d.mac)
+    .join(",");
 
-  // Keep selection strictly scoped to currently visible devices so hidden items are never mutated.
+  // Keep selection strictly scoped to currently visible non-admin devices so hidden/admin items are never mutated.
   useEffect(() => {
-    const visibleSet = new Set(visibleMacKey ? visibleMacKey.split(",") : []);
+    const visibleSet = new Set(visibleSelectableMacKey ? visibleSelectableMacKey.split(",") : []);
     setSelectedMacs((prev) => {
       const next = prev.filter((m) => visibleSet.has(m));
       return next.length === prev.length ? prev : next;
     });
-  }, [visibleMacKey]);
+  }, [visibleSelectableMacKey]);
   const selectedSet = new Set(selectedMacs);
   const selectedDevices = allDevices.filter((d) => selectedSet.has(d.mac));
-  const selectedIncludesAdmin = selectedDevices.some((d) => d.isAdmin);
   const selectedHasBlocked = selectedDevices.some((d) => d.blocked);
   const selectedHasLimited = selectedDevices.some((d) => Boolean(d.speedLimit));
 
@@ -198,6 +221,11 @@ export function DevicesView({
       setDownDraft("100");
       setUpDraft("50");
     }
+    if (mode === "limit") {
+      setSchedStart(device.schedule?.startTime ?? "23:00");
+      setSchedEnd(device.schedule?.endTime ?? "06:00");
+      setSchedKind(device.schedule?.kind ?? "limit");
+    }
     setExpanded({ mac: device.mac, mode });
   };
 
@@ -234,20 +262,36 @@ export function DevicesView({
                 type="checkbox"
                 className="row-check"
                 checked={selectedSet.has(d.mac)}
+                disabled={d.isAdmin}
+                title={d.isAdmin ? "Admin devices are excluded from batch edits" : `Select ${d.name}`}
                 aria-label={`Select ${d.name}`}
-                onChange={() => toggleSelected(d.mac)}
+                onChange={() => {
+                  if (!d.isAdmin) toggleSelected(d.mac);
+                }}
               />
             )}
             <div className="device-info">
               <div className="device-name-line">
                 <span className="device-name">{d.name}</span>
                 {!d.known && d.online && <span className="tag new">New device</span>}
-                {d.isAdmin && <span className="tag admin">This Mac</span>}
+                {d.isHost && <span className="tag admin">This Mac</span>}
+                {d.isAdmin && !d.isHost && <span className="tag admin">Admin</span>}
                 {d.blocked && <span className="tag blocked">Blocked</span>}
                 {d.speedLimit && (
                   <span className={`tag ${d.speedLimit.enforced || !d.online ? "capped" : "pending"}`}>
                     {formatSpeedPair(d.speedLimit.downloadKBps, d.speedLimit.uploadKBps)}
                     {d.online && !d.speedLimit.enforced ? " · syncing" : ""}
+                  </span>
+                )}
+                {d.timer && (
+                  <span className="tag pending">
+                    <Clock size={11} aria-hidden="true" />
+                    {d.timer.kind === "block" ? "Paused" : "Cap"} · {d.timer.remainingMinutes}m left
+                  </span>
+                )}
+                {d.schedule && (
+                  <span className="tag capped">
+                    Quiet {d.schedule.startTime}–{d.schedule.endTime}
                   </span>
                 )}
               </div>
@@ -264,11 +308,11 @@ export function DevicesView({
             <button
               type="button"
               className={`btn ${isLimitOpen ? "active" : ""}`}
-              disabled={isBusy || !dashboard.capabilities.rateLimit}
+              disabled={isBusy || d.isAdmin}
               title={
-                dashboard.capabilities.rateLimit
-                  ? "Set per-device speed cap"
-                  : "Rate limiting unavailable on current router firmware/account"
+                d.isAdmin
+                  ? "Admin devices are protected from speed limits, timers, and quiet hours"
+                  : "Set speed limit, timer, or quiet hours"
               }
               onClick={() => toggleDrawer(d, "limit")}
             >
@@ -301,7 +345,7 @@ export function DevicesView({
                 type="button"
                 className="btn danger"
                 disabled={isBusy || d.isAdmin}
-                title={d.isAdmin ? "Cannot block this Mac" : "Block device from Wi-Fi"}
+                title={d.isAdmin ? "Admin devices cannot be blocked" : "Block device from Wi-Fi"}
                 onClick={() => {
                   setExpanded(null);
                   void onBlock(d.mac);
@@ -314,7 +358,7 @@ export function DevicesView({
           </div>
         </div>
 
-        {isLimitOpen && (
+        {isLimitOpen && !d.isAdmin && (
           <div className="inline-drawer">
             <div className="drawer-grid">
               <div>
@@ -333,7 +377,7 @@ export function DevicesView({
                         type="button"
                         className="preset-btn"
                         aria-pressed={active}
-                        disabled={isBusy}
+                        disabled={isBusy || !dashboard.capabilities.rateLimit}
                         onClick={() => {
                           if (p.downKBps === null || p.upKBps === null) {
                             void onClearSpeed(d.mac);
@@ -396,10 +440,142 @@ export function DevicesView({
                   onChange={(e) => setUpDraft(e.target.value)}
                   required
                 />
-                <button type="submit" className="btn primary" disabled={isBusy}>
+                <button
+                  type="submit"
+                  className="btn primary"
+                  disabled={isBusy || !dashboard.capabilities.rateLimit}
+                >
                   Apply
                 </button>
               </form>
+
+              <div className="drawer-divider">
+                <span className="field-label">Timed cap or pause (auto-restores when done)</span>
+                <div className="preset-row">
+                  <button
+                    type="button"
+                    className="preset-btn"
+                    disabled={isBusy || !dashboard.capabilities.rateLimit}
+                    onClick={() =>
+                      void onSetTimer(d.mac, {
+                        kind: "limit",
+                        durationMinutes: 60,
+                        downloadKBps: 100,
+                        uploadKBps: 50,
+                      })
+                    }
+                  >
+                    100 KB/s · 1h
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-btn"
+                    disabled={isBusy || !dashboard.capabilities.rateLimit}
+                    onClick={() =>
+                      void onSetTimer(d.mac, {
+                        kind: "limit",
+                        durationMinutes: 120,
+                        downloadKBps: 100,
+                        uploadKBps: 50,
+                      })
+                    }
+                  >
+                    100 KB/s · 2h
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-btn"
+                    disabled={isBusy}
+                    onClick={() => void onSetTimer(d.mac, { kind: "block", durationMinutes: 30 })}
+                  >
+                    Pause · 30m
+                  </button>
+                  <button
+                    type="button"
+                    className="preset-btn"
+                    disabled={isBusy}
+                    onClick={() => void onSetTimer(d.mac, { kind: "block", durationMinutes: 60 })}
+                  >
+                    Pause · 1h
+                  </button>
+                  {d.timer && (
+                    <button
+                      type="button"
+                      className="preset-btn"
+                      disabled={isBusy}
+                      onClick={() => void onClearTimer(d.mac)}
+                    >
+                      Cancel timer
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="drawer-divider">
+                <span className="field-label">Daily quiet hours (local Mac time)</span>
+                <form
+                  className="inline-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void onSetSchedule(d.mac, {
+                      kind: schedKind,
+                      startTime: schedStart,
+                      endTime: schedEnd,
+                      downloadKBps: 100,
+                      uploadKBps: 50,
+                    });
+                  }}
+                >
+                  <input
+                    aria-label="Quiet hours start"
+                    className="input"
+                    type="time"
+                    value={schedStart}
+                    onChange={(e) => setSchedStart(e.target.value)}
+                    required
+                  />
+                  <span className="section-note">to</span>
+                  <input
+                    aria-label="Quiet hours end"
+                    className="input"
+                    type="time"
+                    value={schedEnd}
+                    onChange={(e) => setSchedEnd(e.target.value)}
+                    required
+                  />
+                  <div className="preset-row" role="group" aria-label="Quiet hours action">
+                    <button
+                      type="button"
+                      className="preset-btn"
+                      aria-pressed={schedKind === "limit"}
+                      onClick={() => setSchedKind("limit")}
+                    >
+                      100 KB/s
+                    </button>
+                    <button
+                      type="button"
+                      className="preset-btn"
+                      aria-pressed={schedKind === "block"}
+                      onClick={() => setSchedKind("block")}
+                    >
+                      Block
+                    </button>
+                  </div>
+                  <button type="submit" className="btn" disabled={isBusy}>
+                    Save
+                  </button>
+                  {d.schedule && (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={isBusy}
+                      onClick={() => void onClearSchedule(d.mac)}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </form>
+              </div>
             </div>
           </div>
         )}
@@ -419,6 +595,20 @@ export function DevicesView({
               <button type="submit" className="btn primary" disabled={isBusy}>
                 Save name
               </button>
+              {!d.isHost && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    if (await onSetAdmin(d.mac, !d.isAdmin)) {
+                      setExpanded(null);
+                    }
+                  }}
+                >
+                  {d.isAdmin ? "Remove admin" : "Make admin"}
+                </button>
+              )}
               {!d.known && (
                 <button
                   type="button"
@@ -473,6 +663,30 @@ export function DevicesView({
           </span>
         </div>
       )}
+
+      <div className="mode-strip" role="group" aria-label="One-tap Wi-Fi mode">
+        <span style={{ fontWeight: 600, fontSize: "0.875rem" }}>Mode</span>
+        <div className="preset-row">
+          {(
+            [
+              ["normal", "Normal"],
+              ["work", "Work (100 KB/s)"],
+              ["gaming", "Gaming (50 KB/s)"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="preset-btn"
+              aria-pressed={dashboard.mode === id}
+              disabled={busyGlobal || !dashboard.routerReachable}
+              onClick={() => void onSetMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div className="filter-toolbar">
         <div className="filter-top">
@@ -595,8 +809,8 @@ export function DevicesView({
               <button
                 type="button"
                 className="btn danger"
-                disabled={busyGlobal || selectedIncludesAdmin}
-                title={selectedIncludesAdmin ? "Deselect This Mac to batch block" : "Block selected devices"}
+                disabled={busyGlobal}
+                title="Block selected devices"
                 onClick={async () => {
                   if (await onBatchBlock(selectedMacs)) exitSelectMode();
                 }}
