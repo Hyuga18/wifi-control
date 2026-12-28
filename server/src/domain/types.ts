@@ -12,7 +12,6 @@ export interface AccessControlState {
   blacklist: string[];
   whitelist: string[];
   adminMac: string | null;
-  adminIp: string | null;
 }
 
 export interface RouterRateLimitRule {
@@ -32,7 +31,6 @@ export interface DesiredSpeedLimit {
   mac: string;
   downloadKBps: number;
   uploadKBps: number;
-  label: string;
 }
 
 export interface WifiConfig {
@@ -63,10 +61,15 @@ export interface RouterCapabilities {
 }
 
 export interface RouterAdapter {
+  readonly routerHost?: string;
   getCapabilities(): Promise<RouterCapabilities>;
   getStations(): Promise<ConnectedStation[]>;
   getAccessControl(): Promise<AccessControlState>;
-  setAccessControl(mode: AclMode, macs: string[]): Promise<void>;
+  setAccessControl(
+    mode: AclMode,
+    macs: string[],
+    options?: { clearBlacklist?: boolean; clearWhitelist?: boolean },
+  ): Promise<void>;
   getRateLimits(): Promise<RateLimitState>;
   setRateLimitEnabled(enabled: boolean): Promise<void>;
   addRateLimitRule(rule: {

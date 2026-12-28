@@ -1,7 +1,6 @@
 /**
- * Phase 0 live smoke test for Globe At Home ZLT S10G.
+ * Phase 0 live read-only smoke test for Globe At Home ZLT S10G.
  * Reads ROUTER_URL, ROUTER_USERNAME, ROUTER_PASSWORD from ../.env (never logs secrets).
- * Performs READ-ONLY checks by default; pass --test-rate-limit to verify write access safely.
  */
 import { ZltS10gAdapter } from "./router/zlt-s10g.js";
 

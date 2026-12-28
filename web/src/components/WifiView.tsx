@@ -1,10 +1,17 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy, Eye, EyeOff } from "lucide-react";
 import QRCode from "qrcode";
 import type { WifiSettingsView } from "../api";
 
 function escapeWifiQr(value: string): string {
   return value.replace(/([\\;,:"])/g, "\\$1");
+}
+
+function qrAuthType(authMode: string): string {
+  const upper = authMode.toUpperCase();
+  if (upper === "OPEN" || upper === "NONE") return "nopass";
+  if (upper.includes("WEP") || upper === "SHARED") return "WEP";
+  return "WPA";
 }
 
 interface Props {
@@ -19,32 +26,36 @@ export function WifiView({ wifi, loading, busy, onUpdatePassword }: Props) {
   const [showPass, setShowPass] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [qrSvg, setQrSvg] = useState("");
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const lastServerPasswordRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (wifi) {
+    if (wifi && wifi.password !== lastServerPasswordRef.current) {
+      lastServerPasswordRef.current = wifi.password;
       setDraft(wifi.password);
     }
   }, [wifi]);
 
   useEffect(() => {
     if (!wifi?.ssid) {
-      setQrSvg("");
+      setQrDataUrl("");
       return;
     }
-    const payload = `WIFI:T:WPA;S:${escapeWifiQr(wifi.ssid)};P:${escapeWifiQr(wifi.password)};;`;
+    const auth = qrAuthType(wifi.authMode);
+    const hidden = wifi.broadcastSsid ? "" : "H:true;";
+    const payload = `WIFI:T:${auth};S:${escapeWifiQr(wifi.ssid)};P:${escapeWifiQr(wifi.password)};${hidden};`;
     let cancelled = false;
-    QRCode.toString(payload, { type: "svg", margin: 1, width: 120 })
-      .then((svg) => {
-        if (!cancelled) setQrSvg(svg);
+    QRCode.toDataURL(payload, { margin: 1, width: 224 })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
       })
       .catch(() => {
-        if (!cancelled) setQrSvg("");
+        if (!cancelled) setQrDataUrl("");
       });
     return () => {
       cancelled = true;
     };
-  }, [wifi?.ssid, wifi?.password]);
+  }, [wifi?.ssid, wifi?.password, wifi?.authMode, wifi?.broadcastSsid]);
 
   if (loading && !wifi) {
     return (
@@ -159,13 +170,11 @@ export function WifiView({ wifi, loading, busy, onUpdatePassword }: Props) {
         )}
       </div>
 
-      {qrSvg && (
+      {qrDataUrl && (
         <div className="qr-box">
-          <div
-            className="qr-frame"
-            aria-label={`QR code to join ${wifi.ssid}`}
-            dangerouslySetInnerHTML={{ __html: qrSvg }}
-          />
+          <div className="qr-frame">
+            <img src={qrDataUrl} alt={`QR code to join ${wifi.ssid}`} width={96} height={96} />
+          </div>
           <div>
             <div style={{ fontWeight: 600, fontSize: "0.9375rem" }}>Scan to join {wifi.ssid}</div>
             <div className="section-note">

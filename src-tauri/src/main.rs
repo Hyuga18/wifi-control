@@ -25,6 +25,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
 
             TrayIconBuilder::new()
+                .title("Wi-Fi")
                 .tooltip("Wi-Fi Control")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

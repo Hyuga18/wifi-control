@@ -139,4 +139,66 @@ describe("HTTP API & WifiService integration", () => {
     const afterDel = await removed.json();
     expect(afterDel.sites).toEqual([{ index: 0, domain: "facebook.com" }]);
   });
+
+  it("clears blacklist cleanly when unblocking the last device and preserves blocks across lock toggles", async () => {
+    const { app, router } = setup();
+    await app.request("/api/dashboard");
+
+    // Block device A, then unblock device A (last blocked device)
+    await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A03/block", { method: "POST" });
+    await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A03/unblock", { method: "POST" });
+    expect((await router.getAccessControl()).blacklist).toEqual([]);
+
+    // Blocking device B must NOT resurrect device A
+    await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/block", { method: "POST" });
+    expect((await router.getAccessControl()).blacklist).toEqual(["AA:BB:CC:DD:EE:04"]);
+
+    // Lock Wi-Fi, block device C while locked, unlock -> both B and C stay blocked
+    await app.request("/api/access-control/lock", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ locked: true }),
+    });
+    await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A03/block", { method: "POST" });
+    await app.request("/api/access-control/lock", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ locked: false }),
+    });
+    expect((await router.getAccessControl()).blacklist).toEqual([
+      "AA:BB:CC:DD:EE:04",
+      "AA:BB:CC:DD:EE:03",
+    ]);
+  });
+
+  it("handles cookie login/logout, non-ASCII wc_pin cookie safely, and blocks cross-site CSRF", async () => {
+    const { app } = setup("4321");
+
+    // Non-ASCII cookie must return 401, never throw 500
+    const badCookie = await app.request("/api/dashboard", {
+      headers: { cookie: `wc_pin=${"é".repeat(64)}` },
+    });
+    expect(badCookie.status).toBe(401);
+
+    // Cross-site mutating request blocked even before PIN
+    const csrf = await app.request("/api/devices/AA%3ABB%3ACC%3ADD%3AEE%3A04/block", {
+      method: "POST",
+      headers: { "sec-fetch-site": "cross-site", origin: "https://evil.example" },
+    });
+    expect(csrf.status).toBe(403);
+
+    // Cookie login succeeds and authenticates subsequent requests
+    const loginRes = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pin: "4321" }),
+    });
+    expect(loginRes.status).toBe(200);
+    const setCookieHeader = loginRes.headers.get("set-cookie") ?? "";
+    const cookiePair = setCookieHeader.split(";")[0] ?? "";
+    expect(cookiePair).toContain("wc_pin=");
+
+    const authed = await app.request("/api/dashboard", { headers: { cookie: cookiePair } });
+    expect(authed.status).toBe(200);
+  });
 });

@@ -137,10 +137,9 @@ export class DeviceStore {
   listSpeedLimits(): DesiredSpeedLimit[] {
     const rows = this.db
       .prepare(
-        `SELECT s.mac, s.download_kbps, s.upload_kbps, COALESCE(d.nickname, d.last_hostname, s.mac) AS label
-         FROM speed_limits s
-         LEFT JOIN devices d ON d.mac = s.mac
-         ORDER BY s.updated_at ASC`,
+        `SELECT mac, download_kbps, upload_kbps
+         FROM speed_limits
+         ORDER BY updated_at ASC`,
       )
       .all() as Array<Record<string, unknown>>;
 
@@ -148,7 +147,6 @@ export class DeviceStore {
       mac: String(r.mac),
       downloadKBps: Number(r.download_kbps),
       uploadKBps: Number(r.upload_kbps),
-      label: String(r.label ?? r.mac),
     }));
   }
 

@@ -102,8 +102,8 @@ describe("anti-lockout & MAC filter validation", () => {
     expect(list).toContain("22:33:44:55:66:77");
   });
 
-  it("rejects whitelist lock when adminMac is missing and no devices exist", () => {
-    expect(() => buildWhitelistForLock([], [], null)).toThrow(/empty/i);
+  it("refuses whitelist lock when adminMac is missing so you cannot lock yourself out", () => {
+    expect(() => buildWhitelistForLock(["11:22:33:44:55:66"], [], null)).toThrow(/admin device MAC/i);
   });
 
   it("enforces 10-entry cap on whitelist lock", () => {
@@ -115,7 +115,7 @@ describe("anti-lockout & MAC filter validation", () => {
 describe("MAC-to-IP rate-limit reconciliation", () => {
   it("adds missing rule when a limited device is online", () => {
     const plan = reconcileRateLimits(
-      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250, label: "Living Room TV" }],
+      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250 }],
       [{ mac: "11:22:33:44:55:66", ip: "192.168.254.105", hostname: "tv", connection: "wifi" }],
       [],
     );
@@ -133,7 +133,7 @@ describe("MAC-to-IP rate-limit reconciliation", () => {
 
   it("updates rule automatically when a limited device gets a new DHCP IP", () => {
     const plan = reconcileRateLimits(
-      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250, label: "TV" }],
+      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250 }],
       [{ mac: "11:22:33:44:55:66", ip: "192.168.254.120", hostname: "tv", connection: "wifi" }],
       [
         {
@@ -158,7 +158,7 @@ describe("MAC-to-IP rate-limit reconciliation", () => {
 
   it("is a no-op when the router rule already matches IP and speeds", () => {
     const plan = reconcileRateLimits(
-      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250, label: "TV" }],
+      [{ mac: "11:22:33:44:55:66", downloadKBps: 625, uploadKBps: 250 }],
       [{ mac: "11:22:33:44:55:66", ip: "192.168.254.105", hostname: "tv", connection: "wifi" }],
       [
         {
@@ -194,12 +194,11 @@ describe("MAC-to-IP rate-limit reconciliation", () => {
       mac: `00:00:00:00:00:${i.toString(16).padStart(2, "0")}`,
       downloadKBps: 125,
       uploadKBps: 125,
-      label: `Dev ${i}`,
     }));
     const stations = desired.map((d, i) => ({
       mac: d.mac,
       ip: `192.168.254.${100 + i}`,
-      hostname: d.label,
+      hostname: `Dev ${i}`,
       connection: "wifi" as const,
     }));
     const plan = reconcileRateLimits(desired, stations, []);
