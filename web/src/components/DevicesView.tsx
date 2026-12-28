@@ -13,18 +13,20 @@ const SPEED_PRESETS = [
 interface Props {
   dashboard: DashboardView;
   busyMac: string | null;
+  busyGlobal: boolean;
   onUnlockWifi: () => Promise<void>;
-  onRename: (mac: string, nickname: string) => Promise<void>;
-  onAcknowledge: (mac: string) => Promise<void>;
-  onBlock: (mac: string) => Promise<void>;
-  onUnblock: (mac: string) => Promise<void>;
-  onSetSpeed: (mac: string, down: number, up: number) => Promise<void>;
-  onClearSpeed: (mac: string) => Promise<void>;
+  onRename: (mac: string, nickname: string) => Promise<boolean>;
+  onAcknowledge: (mac: string) => Promise<boolean>;
+  onBlock: (mac: string) => Promise<boolean>;
+  onUnblock: (mac: string) => Promise<boolean>;
+  onSetSpeed: (mac: string, down: number, up: number) => Promise<boolean>;
+  onClearSpeed: (mac: string) => Promise<boolean>;
 }
 
 export function DevicesView({
   dashboard,
   busyMac,
+  busyGlobal,
   onUnlockWifi,
   onRename,
   onAcknowledge,
@@ -56,8 +58,9 @@ export function DevicesView({
     e.preventDefault();
     const cleaned = nicknameDraft.trim();
     if (!cleaned) return;
-    await onRename(mac, cleaned);
-    setExpanded(null);
+    if (await onRename(mac, cleaned)) {
+      setExpanded(null);
+    }
   };
 
   const handleCustomSpeedSubmit = async (e: FormEvent, mac: string) => {
@@ -196,7 +199,7 @@ export function DevicesView({
                   id={`down-${d.mac}`}
                   className="input input-sm"
                   type="number"
-                  step="0.5"
+                  step="0.1"
                   min="0.1"
                   max="1000"
                   value={downDraft}
@@ -207,7 +210,7 @@ export function DevicesView({
                   aria-label="Upload Mbps"
                   className="input input-sm"
                   type="number"
-                  step="0.5"
+                  step="0.1"
                   min="0.1"
                   max="1000"
                   value={upDraft}
@@ -243,8 +246,9 @@ export function DevicesView({
                   className="btn"
                   disabled={isBusy}
                   onClick={async () => {
-                    await onAcknowledge(d.mac);
-                    setExpanded(null);
+                    if (await onAcknowledge(d.mac)) {
+                      setExpanded(null);
+                    }
                   }}
                 >
                   Mark known
@@ -266,7 +270,7 @@ export function DevicesView({
           <span>
             <strong>Wi-Fi is locked.</strong> Only allowlisted devices can connect right now.
           </span>
-          <button type="button" className="btn" onClick={() => void onUnlockWifi()}>
+          <button type="button" className="btn" disabled={busyGlobal} onClick={() => void onUnlockWifi()}>
             Unlock
           </button>
         </div>

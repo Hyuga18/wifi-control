@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Lock, Moon, RefreshCw, Sun, Unlock, Wifi, WifiOff } from "lucide-react";
-import { api, type BlockedSitesView, type DashboardView, type WifiSettingsView } from "./api";
+import {
+  api,
+  setUnauthorizedHandler,
+  type BlockedSitesView,
+  type DashboardView,
+  type WifiSettingsView,
+} from "./api";
 import { DevicesView } from "./components/DevicesView";
 import { SitesView } from "./components/SitesView";
 import { StatusView } from "./components/StatusView";
@@ -19,6 +25,7 @@ export function App() {
   const [tab, setTab] = useState<TabId>("devices");
 
   const [authChecked, setAuthChecked] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [pinRequired, setPinRequired] = useState(false);
   const [authorized, setAuthorized] = useState(false);
   const [pinInput, setPinInput] = useState("");
@@ -77,18 +84,34 @@ export function App() {
     }
   }, [showToast]);
 
-  useEffect(() => {
-    api
-      .authStatus()
-      .then((res) => {
-        setPinRequired(res.pinRequired);
-        setAuthorized(res.authorized);
-      })
-      .catch(() => {
-        setAuthorized(true);
-      })
-      .finally(() => setAuthChecked(true));
+  const checkAuth = useCallback(async () => {
+    setAuthError(null);
+    try {
+      const res = await api.authStatus();
+      setPinRequired(res.pinRequired);
+      setAuthorized(res.authorized);
+    } catch (err) {
+      setAuthorized(false);
+      setAuthError(err instanceof Error ? err.message : "Cannot reach local Wi-Fi daemon");
+    } finally {
+      setAuthChecked(true);
+    }
   }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthorized(false);
+      setPinRequired(true);
+      setDashboard(null);
+      setSitesData(null);
+      setWifiData(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
 
   useEffect(() => {
     if (!authorized) return;
@@ -102,14 +125,14 @@ export function App() {
     if (tab === "wifi") void refreshWifi();
   }, [authorized, tab, refreshSites, refreshWifi]);
 
-  // Poll every 10s while visible; pause automatically when tab is hidden.
+  // Poll every 15s while visible; pause automatically when tab is hidden.
   useEffect(() => {
     if (!authorized) return;
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") {
         void refreshDashboard(true);
       }
-    }, 10_000);
+    }, 15_000);
     return () => clearInterval(timer);
   }, [authorized, refreshDashboard]);
 
@@ -125,14 +148,24 @@ export function App() {
     }
   };
 
-  const runDeviceAction = async (mac: string, action: () => Promise<unknown>, okMsg: string) => {
+  const runDeviceAction = async (
+    mac: string,
+    action: () => Promise<unknown>,
+    okMsg: string,
+  ): Promise<boolean> => {
     setBusyMac(mac);
     try {
-      await action();
-      showToast(okMsg);
+      const res = (await action()) as { overflowMacs?: string[] } | undefined;
+      if (res?.overflowMacs && res.overflowMacs.length > 0) {
+        showToast("Saved, but all 10 router speed-limit slots are full", true);
+      } else {
+        showToast(okMsg);
+      }
       await refreshDashboard(true);
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Action failed", true);
+      return false;
     } finally {
       setBusyMac(null);
     }
@@ -155,6 +188,27 @@ export function App() {
 
   if (!authChecked) {
     return null;
+  }
+
+  if (authError) {
+    return (
+      <div className="pin-gate">
+        <div className="pin-card">
+          <h1 className="scope-title">Wi-Fi Control</h1>
+          <p className="section-note" style={{ color: "var(--danger)", marginTop: 10 }}>
+            {authError}
+          </p>
+          <button
+            type="button"
+            className="btn primary"
+            style={{ width: "100%", marginTop: 14 }}
+            onClick={() => void checkAuth()}
+          >
+            Retry connection
+          </button>
+        </div>
+      </div>
+    );
   }
 
   if (pinRequired && !authorized) {
@@ -215,7 +269,7 @@ export function App() {
                 <div className="scope-meta">
                   <span>
                     <span className={`live-dot ${dashboard && !reachable ? "offline" : ""}`} />
-                    {dashboard ? (reachable ? "192.168.254.254" : "Modem unreachable") : "Connecting…"}
+                    {dashboard ? (reachable ? dashboard.routerHost : "Modem unreachable") : "Connecting…"}
                   </span>
                   {dashboard && reachable && (
                     <>
@@ -343,6 +397,7 @@ export function App() {
           <DevicesView
             dashboard={dashboard}
             busyMac={busyMac}
+            busyGlobal={busyGlobal}
             onUnlockWifi={handleToggleLock}
             onRename={(mac, nickname) =>
               runDeviceAction(mac, () => api.renameDevice(mac, nickname), `Saved name "${nickname}"`)
@@ -379,8 +434,10 @@ export function App() {
                 setSitesData(updated);
                 showToast(`Blocked ${domain}`);
                 void refreshDashboard(true);
+                return true;
               } catch (err) {
                 showToast(err instanceof Error ? err.message : "Failed to block website", true);
+                return false;
               } finally {
                 setBusyGlobal(false);
               }
@@ -426,8 +483,14 @@ export function App() {
             dashboard={dashboard}
             pinRequired={pinRequired}
             onLogout={async () => {
-              await api.logout();
-              setAuthorized(false);
+              try {
+                await api.logout();
+              } finally {
+                setAuthorized(false);
+                setDashboard(null);
+                setSitesData(null);
+                setWifiData(null);
+              }
             }}
           />
         )}

@@ -7,9 +7,22 @@ import { z } from "zod";
 import type { WifiService } from "../service/wifi-service.js";
 
 const PIN_COOKIE = "wc_pin";
+const MAX_FAILED_PIN_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 60_000;
 
 function sha256(value: string): Buffer {
   return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function hmacToken(secret: Buffer, value: string): string {
+  return crypto.createHmac("sha256", secret).update(value, "utf8").digest("hex");
+}
+
+function safeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function pinsMatch(expected: string, actual: string): boolean {
@@ -31,7 +44,11 @@ const lockSchema = z.object({
 });
 
 const passwordSchema = z.object({
-  password: z.string().min(8, "Password must be at least 8 characters").max(63, "Password must be at most 63 characters"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(63, "Password must be at most 63 characters")
+    .regex(/^[\x20-\x7e]+$/, "Password must contain printable ASCII characters only"),
 });
 
 const pinLoginSchema = z.object({
@@ -50,17 +67,59 @@ export interface AppOptions {
 
 export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono {
   const app = new Hono();
-  const pinRequired = appPin.trim().length > 0;
-  const expectedPinHash = pinRequired ? sha256(appPin.trim()).toString("hex") : "";
+  const normalizedPin = appPin.trim();
+  const pinRequired = normalizedPin.length > 0;
+  // Per-boot random key so cookies never hold a raw reversible PIN hash.
+  const sessionSecret = crypto.randomBytes(32);
+  const expectedCookieToken = pinRequired ? hmacToken(sessionSecret, normalizedPin) : "";
+  let failedAttempts = 0;
+  let lockoutUntil = 0;
 
-  const isAuthorized = (headerPin: string | undefined, cookieHash: string | undefined): boolean => {
+  const isLockedOut = () => Date.now() < lockoutUntil;
+
+  const recordPinFailure = () => {
+    failedAttempts++;
+    if (failedAttempts >= MAX_FAILED_PIN_ATTEMPTS) {
+      lockoutUntil = Date.now() + PIN_LOCKOUT_MS;
+      failedAttempts = 0;
+    }
+  };
+
+  const isAuthorized = (headerPin: string | undefined, cookieToken: string | undefined): boolean => {
     if (!pinRequired) return true;
-    if (headerPin && pinsMatch(appPin.trim(), headerPin)) return true;
-    if (cookieHash && cookieHash.length === expectedPinHash.length) {
-      return crypto.timingSafeEqual(Buffer.from(expectedPinHash, "utf8"), Buffer.from(cookieHash, "utf8"));
+    if (cookieToken && safeEqualString(expectedCookieToken, cookieToken)) return true;
+    if (headerPin && !isLockedOut()) {
+      if (pinsMatch(normalizedPin, headerPin)) {
+        failedAttempts = 0;
+        return true;
+      }
+      recordPinFailure();
     }
     return false;
   };
+
+  // Block cross-site browser requests (CSRF) even when APP_PIN is blank.
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const fetchSite = c.req.header("sec-fetch-site");
+      if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+        return c.json({ error: "Cross-site requests are blocked" }, 403);
+      }
+      const origin = c.req.header("origin");
+      const host = c.req.header("host");
+      if (origin && host) {
+        try {
+          if (new URL(origin).host !== host) {
+            return c.json({ error: "Cross-origin requests are blocked" }, 403);
+          }
+        } catch {
+          return c.json({ error: "Invalid Origin header" }, 403);
+        }
+      }
+    }
+    return next();
+  });
 
   app.get("/api/health", (c) => c.json({ ok: true, pinRequired }));
 
@@ -71,13 +130,18 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
 
   app.post("/api/auth/login", async (c) => {
     if (!pinRequired) return c.json({ ok: true });
+    if (isLockedOut()) {
+      return c.json({ error: "Too many PIN attempts. Wait 60 seconds and try again." }, 429);
+    }
     const parsed = pinLoginSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success || !pinsMatch(appPin.trim(), parsed.data.pin)) {
+    if (!parsed.success || !pinsMatch(normalizedPin, parsed.data.pin)) {
+      recordPinFailure();
       return c.json({ error: "Invalid PIN" }, 401);
     }
+    failedAttempts = 0;
     const isHttps =
       c.req.header("x-forwarded-proto") === "https" || c.req.url.startsWith("https://");
-    setCookie(c, PIN_COOKIE, expectedPinHash, {
+    setCookie(c, PIN_COOKIE, expectedCookieToken, {
       httpOnly: true,
       sameSite: "Strict",
       secure: isHttps,
@@ -117,7 +181,7 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
       return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, 400);
     }
     try {
-      const mac = decodeURIComponent(c.req.param("mac"));
+      const mac = c.req.param("mac");
       if (parsed.data.nickname !== undefined) {
         const updated = service.renameDevice(mac, parsed.data.nickname);
         return c.json({ device: updated });
@@ -133,7 +197,7 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
 
   app.post("/api/devices/:mac/block", async (c) => {
     try {
-      await service.blockDevice(decodeURIComponent(c.req.param("mac")));
+      await service.blockDevice(c.req.param("mac"));
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to block device" }, 400);
@@ -142,7 +206,7 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
 
   app.post("/api/devices/:mac/unblock", async (c) => {
     try {
-      await service.unblockDevice(decodeURIComponent(c.req.param("mac")));
+      await service.unblockDevice(c.req.param("mac"));
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to unblock device" }, 400);
@@ -155,10 +219,7 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
       return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid speed limit" }, 400);
     }
     try {
-      const result = await service.setDeviceSpeedLimit(
-        decodeURIComponent(c.req.param("mac")),
-        parsed.data,
-      );
+      const result = await service.setDeviceSpeedLimit(c.req.param("mac"), parsed.data);
       return c.json({ ok: true, ...result });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to set speed limit" }, 400);
@@ -167,7 +228,7 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
 
   app.delete("/api/devices/:mac/speed-limit", async (c) => {
     try {
-      await service.clearDeviceSpeedLimit(decodeURIComponent(c.req.param("mac")));
+      await service.clearDeviceSpeedLimit(c.req.param("mac"));
       return c.json({ ok: true });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : "Failed to remove speed limit" }, 400);
@@ -259,9 +320,20 @@ export function createApp({ service, appPin = "", staticDir }: AppOptions): Hono
     };
 
     app.get("*", (c) => {
-      const reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
+      if (c.req.path.startsWith("/api/")) {
+        return c.json({ error: "Not found" }, 404);
+      }
+      let reqPath = c.req.path === "/" ? "/index.html" : c.req.path;
+      try {
+        reqPath = decodeURIComponent(reqPath);
+      } catch {
+        return c.text("Bad Request", 400);
+      }
+      if (reqPath.includes("\0")) {
+        return c.text("Forbidden", 403);
+      }
       const candidate = path.resolve(resolvedStatic, `.${reqPath}`);
-      if (!candidate.startsWith(resolvedStatic)) {
+      if (candidate !== resolvedStatic && !candidate.startsWith(resolvedStatic + path.sep)) {
         return c.text("Forbidden", 403);
       }
       const target =

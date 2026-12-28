@@ -29,7 +29,7 @@ export function StatusView({ dashboard, pinRequired, onLogout }: Props) {
                 color: dashboard.routerReachable ? "var(--ok)" : "var(--danger)",
               }}
             >
-              {dashboard.routerReachable ? "Reachable (192.168.254.254)" : "Unreachable"}
+              {dashboard.routerReachable ? `Reachable (${dashboard.routerHost})` : "Unreachable"}
             </span>
           </div>
 

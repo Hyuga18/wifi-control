@@ -56,6 +56,7 @@ function mapAclModeToRouter(mode: AclMode): string {
 }
 
 export class ZltS10gAdapter implements RouterAdapter {
+  readonly routerHost: string;
   private readonly baseUrl: string;
   private readonly username: string;
   private readonly password: string;
@@ -69,6 +70,7 @@ export class ZltS10gAdapter implements RouterAdapter {
 
   constructor(options: ZltS10gOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.routerHost = new URL(this.baseUrl).host;
     this.username = options.username;
     this.password = options.password;
     this.timeoutMs = options.timeoutMs ?? 8000;
@@ -149,7 +151,12 @@ export class ZltS10gAdapter implements RouterAdapter {
       if (!text.trim()) {
         return {};
       }
-      return JSON.parse(text) as Record<string, unknown>;
+      try {
+        return JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        const snippet = text.trim().slice(0, 80).replace(/\s+/g, " ");
+        throw new Error(`Router returned non-JSON on ${path} (HTTP ${res.status}): ${snippet}`);
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -205,7 +212,11 @@ export class ZltS10gAdapter implements RouterAdapter {
     }
   }
 
-  private async getCmd(cmd: string, multiData = true): Promise<Record<string, unknown>> {
+  private async getCmd(
+    cmd: string,
+    multiData = true,
+    allowEmptyValues = false,
+  ): Promise<Record<string, unknown>> {
     await this.ensureSession();
     const params: Record<string, string> = {
       isTest: "false",
@@ -216,9 +227,9 @@ export class ZltS10gAdapter implements RouterAdapter {
 
     let data = await this.requestJson("GET", "/goform/goform_get_cmd_process", params);
 
-    // GoAhead returns all empty strings if the session expired.
+    // GoAhead returns all empty strings if the session expired on multi-field queries.
     const values = Object.values(data);
-    const allEmpty = values.length > 0 && values.every((v) => v === "");
+    const allEmpty = !allowEmptyValues && values.length > 0 && values.every((v) => v === "");
     if (allEmpty) {
       this.loggedIn = false;
       await this.loginLocked();
@@ -226,6 +237,17 @@ export class ZltS10gAdapter implements RouterAdapter {
       data = await this.requestJson("GET", "/goform/goform_get_cmd_process", params);
     }
     return data;
+  }
+
+  private async isSessionAlive(): Promise<boolean> {
+    const check = await this.requestJson("GET", "/goform/goform_get_cmd_process", {
+      isTest: "false",
+      cmd: "loginfo",
+      multi_data: "1",
+      CSRFToken: this.csrfToken,
+    });
+    const status = String(check.loginfo ?? "").toLowerCase();
+    return status === "ok" || status === "1" || status === "loggedin";
   }
 
   private async setCmd(goformId: string, fields: Record<string, string>): Promise<Record<string, unknown>> {
@@ -242,9 +264,13 @@ export class ZltS10gAdapter implements RouterAdapter {
 
     let data = await run();
     if (data.result !== "success") {
-      this.loggedIn = false;
-      await this.loginLocked();
-      data = await run();
+      // Only re-login if the router session actually dropped; avoid triggering duplicateUser on normal write errors.
+      const alive = await this.isSessionAlive().catch(() => false);
+      if (!alive) {
+        this.loggedIn = false;
+        await this.loginLocked();
+        data = await run();
+      }
     }
     if (data.result !== "success") {
       throw new Error(`Router command ${goformId} failed (result=${String(data.result ?? "unknown")})`);
@@ -291,10 +317,11 @@ export class ZltS10gAdapter implements RouterAdapter {
 
   async getStations(): Promise<ConnectedStation[]> {
     return this.enqueue(async () => {
-      const [wifiData, lanData] = await Promise.all([
-        this.getCmd("station_list", false),
-        this.getCmd("lan_station_list", false).catch(() => ({} as Record<string, unknown>)),
-      ]);
+      // Sequential inside the lock so cold-start login cannot race between the two calls.
+      const wifiData = await this.getCmd("station_list", false, true);
+      const lanData = await this.getCmd("lan_station_list", false, true).catch(
+        () => ({} as Record<string, unknown>),
+      );
 
       const stations: ConnectedStation[] = [];
       const seen = new Set<string>();
@@ -325,7 +352,7 @@ export class ZltS10gAdapter implements RouterAdapter {
   async getAccessControl(): Promise<AccessControlState> {
     return this.enqueue(async () => {
       const data = await this.getCmd(
-        "ACL_mode,wifi_mac_black_list,wifi_mac_white_list,user_ip_addr,client_mac_address",
+        "ACL_mode,wifi_mac_black_list,wifi_mac_white_list,client_mac_address",
         true,
       );
       return {
@@ -333,12 +360,15 @@ export class ZltS10gAdapter implements RouterAdapter {
         blacklist: parseMacList(String(data.wifi_mac_black_list ?? "")),
         whitelist: parseMacList(String(data.wifi_mac_white_list ?? "")),
         adminMac: tryNormalizeMac(String(data.client_mac_address ?? "")),
-        adminIp: String(data.user_ip_addr ?? "").trim() || null,
       };
     });
   }
 
-  async setAccessControl(mode: AclMode, macs: string[]): Promise<void> {
+  async setAccessControl(
+    mode: AclMode,
+    macs: string[],
+    options?: { clearBlacklist?: boolean; clearWhitelist?: boolean },
+  ): Promise<void> {
     return this.enqueue(async () => {
       const normalized = Array.from(new Set(macs.map(normalizeMac)));
       const fields: Record<string, string> = {
@@ -348,6 +378,12 @@ export class ZltS10gAdapter implements RouterAdapter {
         fields.wifi_mac_white_list = normalized.join(";");
       } else if (mode === "blacklist") {
         fields.wifi_mac_black_list = normalized.join(";");
+      }
+      if (options?.clearBlacklist) {
+        fields.wifi_mac_black_list = "";
+      }
+      if (options?.clearWhitelist) {
+        fields.wifi_mac_white_list = "";
       }
       await this.setCmd("WIFI_MAC_FILTER", fields);
     });
@@ -403,7 +439,8 @@ export class ZltS10gAdapter implements RouterAdapter {
 
   async getUrlFilters(): Promise<UrlFilterRule[]> {
     return this.enqueue(async () => {
-      const data = await this.getCmd("websURLFilters", false);
+      // Include wa_inner_version sentinel so an empty websURLFilters list is not mistaken for session expiry.
+      const data = await this.getCmd("wa_inner_version,websURLFilters", true);
       return parseUrlFilterList(String(data.websURLFilters ?? ""));
     });
   }
@@ -425,30 +462,35 @@ export class ZltS10gAdapter implements RouterAdapter {
     });
   }
 
+  private async getWifiConfigLocked(): Promise<WifiConfig> {
+    const data = await this.getCmd(
+      "SSID1,WPAPSK1_encode,WPAPSK1,AuthMode,EncrypType,HideSSID,MAX_Access_num,NoForwarding,show_qrcode_flag",
+      true,
+    );
+    const encodedPass = String(data.WPAPSK1_encode ?? "");
+    const plainPass = String(data.WPAPSK1 ?? "");
+    return {
+      ssid: String(data.SSID1 ?? ""),
+      password: encodedPass ? b64Decode(encodedPass) : plainPass,
+      authMode: String(data.AuthMode ?? "WPA2PSK"),
+      cipher: String(data.EncrypType ?? "CCMP"),
+      broadcastSsid: String(data.HideSSID ?? "0") !== "1",
+      maxStations: Number.parseInt(String(data.MAX_Access_num ?? "8"), 10) || 8,
+      noForwarding: String(data.NoForwarding ?? "0"),
+      showQrCode: String(data.show_qrcode_flag ?? "1"),
+    };
+  }
+
   async getWifiConfig(): Promise<WifiConfig> {
-    return this.enqueue(async () => {
-      const data = await this.getCmd(
-        "SSID1,WPAPSK1_encode,WPAPSK1,AuthMode,EncrypType,HideSSID,MAX_Access_num,NoForwarding,show_qrcode_flag",
-        true,
-      );
-      const encodedPass = String(data.WPAPSK1_encode ?? "");
-      const plainPass = String(data.WPAPSK1 ?? "");
-      return {
-        ssid: String(data.SSID1 ?? ""),
-        password: encodedPass ? b64Decode(encodedPass) : plainPass,
-        authMode: String(data.AuthMode ?? "WPA2PSK"),
-        cipher: String(data.EncrypType ?? "CCMP"),
-        broadcastSsid: String(data.HideSSID ?? "0") !== "1",
-        maxStations: Number.parseInt(String(data.MAX_Access_num ?? "8"), 10) || 8,
-        noForwarding: String(data.NoForwarding ?? "0"),
-        showQrCode: String(data.show_qrcode_flag ?? "1"),
-      };
-    });
+    return this.enqueue(() => this.getWifiConfigLocked());
   }
 
   async setWifiPassword(newPassword: string): Promise<void> {
-    const current = await this.getWifiConfig();
     return this.enqueue(async () => {
+      const current = await this.getWifiConfigLocked();
+      if (!current.ssid) {
+        throw new Error("Could not read current SSID from router; aborting password update");
+      }
       const authMode = current.authMode === "OPEN" ? "WPA2PSK" : current.authMode;
       const cipher = current.cipher || "CCMP";
       await this.setCmd("SET_WIFI_SSID1_SETTINGS", {

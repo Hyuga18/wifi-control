@@ -46,6 +46,12 @@ function createFakeRouterFetch() {
           RateLimitRules_1: "",
         });
       }
+      if (cmd.includes("websURLFilters")) {
+        return respond({
+          wa_inner_version: "ML100_CPE_3W0XX1G_R02B01P14",
+          websURLFilters: "tiktok.com;facebook.com",
+        });
+      }
       if (cmd.includes("wa_inner_version")) {
         return respond({
           wa_inner_version: "ML100_CPE_3W0XX1G_R02B01P14",
@@ -53,8 +59,8 @@ function createFakeRouterFetch() {
           ACL_mode: "0",
         });
       }
-      if (cmd === "websURLFilters") {
-        return respond({ websURLFilters: "tiktok.com;facebook.com" });
+      if (cmd === "loginfo") {
+        return respond({ loginfo: loggedIn ? "ok" : "" });
       }
       if (cmd.includes("WPAPSK1_encode")) {
         return respond({
@@ -157,5 +163,46 @@ describe("ZltS10gAdapter", () => {
     });
 
     await expect(adapter.getCapabilities()).rejects.toThrow(/badPassword/i);
+  });
+
+  it("logs in only once on cold getStations() and does not re-login when websURLFilters is empty", async () => {
+    let loginCount = 0;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const respond = (json: unknown) =>
+        new Response(JSON.stringify(json), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      if (method === "POST") {
+        const form = new URLSearchParams(String(init?.body ?? ""));
+        if (form.get("goformId") === "LOGIN") {
+          loginCount++;
+          return respond({ result: "0" });
+        }
+        return respond({ result: "success" });
+      }
+      const cmd = new URL(url).searchParams.get("cmd") ?? "";
+      if (cmd === "get_csrf_token") return respond({ token: "tok" });
+      if (cmd === "station_list") return respond({ station_list: [] });
+      if (cmd === "lan_station_list") return respond({ lan_station_list: [] });
+      if (cmd.includes("websURLFilters")) {
+        return respond({ wa_inner_version: "ML100", websURLFilters: "" });
+      }
+      return respond({});
+    }) as typeof fetch;
+
+    const adapter = new ZltS10gAdapter({
+      baseUrl: "http://192.168.254.254",
+      username: "user",
+      password: "pass123",
+      fetchImpl,
+    });
+
+    await adapter.getStations();
+    const sites = await adapter.getUrlFilters();
+    expect(sites).toEqual([]);
+    expect(loginCount).toBe(1);
   });
 });

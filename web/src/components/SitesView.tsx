@@ -8,7 +8,7 @@ interface Props {
   data: BlockedSitesView | null;
   loading: boolean;
   busy: boolean;
-  onAdd: (domain: string) => Promise<void>;
+  onAdd: (domain: string) => Promise<boolean>;
   onRemove: (index: number) => Promise<void>;
 }
 
@@ -23,8 +23,9 @@ export function SitesView({ data, loading, busy, onAdd, onRemove }: Props) {
     e.preventDefault();
     const cleaned = input.trim();
     if (!cleaned) return;
-    await onAdd(cleaned);
-    setInput("");
+    if (await onAdd(cleaned)) {
+      setInput("");
+    }
   };
 
   return (
