@@ -17,6 +17,7 @@ import type {
 } from "../domain/types.js";
 
 export class MockRouterAdapter implements RouterAdapter {
+  readonly routerHost = "mock-router.local";
   private stations: ConnectedStation[] = [
     { mac: "AA:BB:CC:DD:EE:01", ip: "192.168.254.101", hostname: "Meinard-MacBook", connection: "wifi" },
     { mac: "AA:BB:CC:DD:EE:02", ip: "192.168.254.102", hostname: "iPhone-15", connection: "wifi" },
@@ -29,7 +30,6 @@ export class MockRouterAdapter implements RouterAdapter {
     blacklist: [],
     whitelist: [],
     adminMac: "AA:BB:CC:DD:EE:01",
-    adminIp: "192.168.254.101",
   };
 
   private rateLimitEnabled = false;
@@ -76,11 +76,17 @@ export class MockRouterAdapter implements RouterAdapter {
     };
   }
 
-  async setAccessControl(mode: AclMode, macs: string[]): Promise<void> {
+  async setAccessControl(
+    mode: AclMode,
+    macs: string[],
+    options?: { clearBlacklist?: boolean; clearWhitelist?: boolean },
+  ): Promise<void> {
     const normalized = Array.from(new Set(macs.map(normalizeMac)));
     this.acl.mode = mode;
     if (mode === "blacklist") this.acl.blacklist = normalized;
     if (mode === "whitelist") this.acl.whitelist = normalized;
+    if (options?.clearBlacklist) this.acl.blacklist = [];
+    if (options?.clearWhitelist) this.acl.whitelist = [];
   }
 
   async getRateLimits(): Promise<RateLimitState> {

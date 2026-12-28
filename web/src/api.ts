@@ -22,6 +22,7 @@ export interface DeviceView {
 
 export interface DashboardView {
   routerReachable: boolean;
+  routerHost: string;
   error: string | null;
   firmware: string;
   capabilities: {
@@ -71,6 +72,11 @@ export interface AuthStatusView {
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "";
 
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
@@ -82,6 +88,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (res.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/status") {
+    onUnauthorized?.();
+  }
   if (!res.ok) {
     throw new Error(typeof data.error === "string" ? data.error : `Request failed (${res.status})`);
   }

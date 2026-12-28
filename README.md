@@ -56,9 +56,11 @@ Remote control works whenever your Mac is at home, awake, and connected to the Z
 
 ## 6. Build the native macOS menu-bar app (Tauri v2)
 
-Requires Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and Tauri CLI (`pnpm add -Dw @tauri-apps/cli`):
+Requires Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`) and Tauri CLI (`pnpm add -Dw @tauri-apps/cli`). Make sure the local daemon (`http://127.0.0.1:3480`) is running, then build:
 
 ```bash
-VITE_API_BASE=http://127.0.0.1:3480 pnpm --filter @wifi-control/web build
+pnpm build
 pnpm tauri build
 ```
+
+The Tauri window loads `http://127.0.0.1:3480` directly so the same `web/dist` bundle works for both the Mac menu-bar app and the remote Tailscale PWA.

@@ -13,8 +13,17 @@ export const MAX_SPEED_KBPS = 1_000_000;
 export const MANAGED_COMMENT_PREFIX = "wc:";
 
 const MAC_REGEX = /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/;
-const IPV4_REGEX = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+export function isValidIpv4(ip: string): boolean {
+  const parts = ip.trim().split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const n = Number.parseInt(part, 10);
+    return n >= 0 && n <= 255;
+  });
+}
 
 export function normalizeMac(raw: string): string {
   const cleaned = raw.trim().replace(/-/g, ":").toUpperCase();
@@ -77,7 +86,7 @@ export function parseRateLimitRule(index: number, raw: string | null | undefined
   const uploadKBps = Number.parseInt((parts[2] ?? "").trim(), 10);
   const comment = parts.slice(3).join(",").trim();
 
-  if (!IPV4_REGEX.test(ipAddress)) return null;
+  if (!isValidIpv4(ipAddress)) return null;
   if (!Number.isFinite(downloadKBps) || downloadKBps < MIN_SPEED_KBPS) return null;
   if (!Number.isFinite(uploadKBps) || uploadKBps < MIN_SPEED_KBPS) return null;
 
@@ -117,11 +126,11 @@ export function buildWhitelistForLock(
   onlineMacs: string[],
   adminMac: string | null,
 ): string[] {
-  const set = new Set<string>();
   const normalizedAdmin = tryNormalizeMac(adminMac);
-  if (normalizedAdmin) {
-    set.add(normalizedAdmin);
+  if (!normalizedAdmin) {
+    throw new Error("Cannot lock Wi-Fi because your admin device MAC could not be verified");
   }
+  const set = new Set<string>([normalizedAdmin]);
   for (const m of approvedMacs) {
     const n = tryNormalizeMac(m);
     if (n) set.add(n);
@@ -129,9 +138,6 @@ export function buildWhitelistForLock(
   for (const m of onlineMacs) {
     const n = tryNormalizeMac(m);
     if (n) set.add(n);
-  }
-  if (set.size === 0) {
-    throw new Error("Cannot lock Wi-Fi with an empty allowlist");
   }
   if (set.size > MAX_MAC_FILTER_RULES) {
     throw new Error(
@@ -161,8 +167,8 @@ export function reconcileRateLimits(
   const ipByMac = new Map<string, string>();
   for (const station of onlineStations) {
     const mac = tryNormalizeMac(station.mac);
-    if (mac && station.ip) {
-      ipByMac.set(mac, station.ip);
+    if (mac && isValidIpv4(station.ip)) {
+      ipByMac.set(mac, station.ip.trim());
     }
   }
 

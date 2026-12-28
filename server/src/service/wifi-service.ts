@@ -4,6 +4,7 @@ import {
   MAX_URL_FILTER_RULES,
   buildWhitelistForLock,
   kbpsToMbps,
+  macTag,
   mbpsToKBps,
   normalizeMac,
   reconcileRateLimits,
@@ -45,6 +46,7 @@ export interface DeviceView {
 
 export interface DashboardView {
   routerReachable: boolean;
+  routerHost: string;
   error: string | null;
   firmware: string;
   capabilities: RouterCapabilities;
@@ -67,7 +69,8 @@ export interface DashboardView {
 
 export class WifiService {
   private cachedCapabilities: RouterCapabilities | null = null;
-  private reconciling = false;
+  private activeReconcile: Promise<{ overflowMacs: string[] }> | null = null;
+  private pendingReconcile = false;
 
   constructor(
     private readonly router: RouterAdapter,
@@ -95,6 +98,23 @@ export class WifiService {
       this.store.upsertSeenStations(stations, acl.adminMac);
 
       const storedDevices = this.store.listDevices();
+      const storedMacs = new Set(storedDevices.map((d) => d.mac));
+      // Surface pre-existing router blacklist entries even if not yet seen in SQLite.
+      for (const blockedMac of acl.blacklist) {
+        if (!storedMacs.has(blockedMac)) {
+          storedDevices.push({
+            mac: blockedMac,
+            nickname: null,
+            lastHostname: "",
+            lastIp: "",
+            firstSeenAt: syncedAt,
+            lastSeenAt: syncedAt,
+            known: true,
+          });
+          storedMacs.add(blockedMac);
+        }
+      }
+
       const desiredLimits = this.store.listSpeedLimits();
       const limitByMac = new Map(desiredLimits.map((l) => [l.mac, l]));
       const stationByMac = new Map<string, ConnectedStation>(
@@ -102,7 +122,7 @@ export class WifiService {
       );
       const blacklistSet = new Set(acl.blacklist);
       const whitelistSet = new Set(acl.whitelist);
-      const activeIpsWithRules = new Set(rateLimits.rules.map((r) => r.ipAddress));
+      const ruleByComment = new Map(rateLimits.rules.map((r) => [r.comment, r]));
 
       const online: DeviceView[] = [];
       const offline: DeviceView[] = [];
@@ -120,7 +140,16 @@ export class WifiService {
               : false;
         const limit = limitByMac.get(dev.mac);
         const ip = station?.ip || dev.lastIp;
-        const enforced = Boolean(limit && isOnline && rateLimits.enabled && activeIpsWithRules.has(ip));
+        const matchedRule = limit ? ruleByComment.get(macTag(dev.mac)) : undefined;
+        const enforced = Boolean(
+          limit &&
+            isOnline &&
+            rateLimits.enabled &&
+            matchedRule &&
+            matchedRule.ipAddress === ip &&
+            matchedRule.downloadKBps === limit.downloadKBps &&
+            matchedRule.uploadKBps === limit.uploadKBps,
+        );
 
         if (!dev.known && isOnline) {
           newDeviceCount++;
@@ -157,7 +186,7 @@ export class WifiService {
         }
       }
 
-      // Sort online: unknown new devices first, then admin last or alphabetical by name
+      // Sort online: unknown new devices first, then admin device, then alphabetical.
       online.sort((a, b) => {
         if (a.known !== b.known) return a.known ? 1 : -1;
         if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
@@ -165,10 +194,15 @@ export class WifiService {
       });
 
       const macFilterUsed =
-        acl.mode === "whitelist" ? acl.whitelist.length : acl.blacklist.length;
+        acl.mode === "whitelist"
+          ? acl.whitelist.length
+          : acl.mode === "blacklist"
+            ? acl.blacklist.length
+            : 0;
 
       return {
         routerReachable: true,
+        routerHost: this.router.routerHost ?? "192.168.254.254",
         error: null,
         firmware: capabilities.firmware,
         capabilities,
@@ -191,6 +225,7 @@ export class WifiService {
     } catch (err) {
       return {
         routerReachable: false,
+        routerHost: this.router.routerHost ?? "192.168.254.254",
         error: err instanceof Error ? err.message : "Unable to reach router",
         firmware: this.cachedCapabilities?.firmware ?? "unknown",
         capabilities: this.cachedCapabilities ?? {
@@ -233,37 +268,43 @@ export class WifiService {
   async blockDevice(mac: string): Promise<void> {
     const normalized = normalizeMac(mac);
     const acl = await this.router.getAccessControl();
+    const nextBlacklist = validateBlockDevice(normalized, acl.blacklist, acl.adminMac);
 
     if (acl.mode === "whitelist") {
-      if (acl.adminMac && normalized === acl.adminMac) {
-        throw new Error("Refusing to block your own device so you don't lock yourself out");
-      }
       const nextWhitelist = removeFromMacList(normalized, acl.whitelist);
       if (nextWhitelist.length === 0) {
         throw new Error("Cannot leave whitelist empty while Wi-Fi is locked");
       }
+      // Keep blacklist in sync so unlocking later does not silently unblock this device.
+      await this.router.setAccessControl("blacklist", nextBlacklist);
       await this.router.setAccessControl("whitelist", nextWhitelist);
       return;
     }
 
-    const nextBlacklist = validateBlockDevice(normalized, acl.blacklist, acl.adminMac);
     await this.router.setAccessControl("blacklist", nextBlacklist);
   }
 
   async unblockDevice(mac: string): Promise<void> {
     const normalized = normalizeMac(mac);
     const acl = await this.router.getAccessControl();
+    const nextBlacklist = removeFromMacList(normalized, acl.blacklist);
 
     if (acl.mode === "whitelist") {
       const nextWhitelist = buildWhitelistForLock(acl.whitelist, [normalized], acl.adminMac);
+      if (acl.blacklist.includes(normalized)) {
+        if (nextBlacklist.length === 0) {
+          await this.router.setAccessControl("off", [], { clearBlacklist: true });
+        } else {
+          await this.router.setAccessControl("blacklist", nextBlacklist);
+        }
+      }
       await this.router.setAccessControl("whitelist", nextWhitelist);
       this.store.markKnown(normalized, true);
       return;
     }
 
-    const nextBlacklist = removeFromMacList(normalized, acl.blacklist);
     if (nextBlacklist.length === 0) {
-      await this.router.setAccessControl("off", []);
+      await this.router.setAccessControl("off", [], { clearBlacklist: true });
     } else {
       await this.router.setAccessControl("blacklist", nextBlacklist);
     }
@@ -325,35 +366,53 @@ export class WifiService {
   }
 
   async reconcileSpeedLimits(): Promise<{ overflowMacs: string[] }> {
-    if (this.reconciling) return { overflowMacs: [] };
-    this.reconciling = true;
+    if (this.activeReconcile) {
+      // Queue one follow-up pass so user writes arriving mid-reconcile are never dropped.
+      this.pendingReconcile = true;
+      await this.activeReconcile;
+      if (this.pendingReconcile) {
+        return this.reconcileSpeedLimits();
+      }
+      return { overflowMacs: [] };
+    }
+
+    const run = (async () => {
+      let lastResult: { overflowMacs: string[] } = { overflowMacs: [] };
+      do {
+        this.pendingReconcile = false;
+        const caps = await this.getCapabilities();
+        if (!caps.rateLimit) return { overflowMacs: [] };
+
+        const [stations, current] = await Promise.all([
+          this.router.getStations(),
+          this.router.getRateLimits(),
+        ]);
+        const desired = this.store.listSpeedLimits();
+        const plan = reconcileRateLimits(desired, stations, current.rules);
+
+        if (plan.toDeleteIndexes.length > 0) {
+          await this.router.deleteRateLimitRules(plan.toDeleteIndexes);
+        }
+        if (plan.shouldEnable && !current.enabled) {
+          await this.router.setRateLimitEnabled(true);
+        }
+        for (const rule of plan.toAdd) {
+          await this.router.addRateLimitRule(rule);
+        }
+        if (!plan.shouldEnable && current.enabled) {
+          await this.router.setRateLimitEnabled(false);
+        }
+
+        lastResult = { overflowMacs: plan.overflowMacs };
+      } while (this.pendingReconcile);
+      return lastResult;
+    })();
+
+    this.activeReconcile = run;
     try {
-      const caps = await this.getCapabilities();
-      if (!caps.rateLimit) return { overflowMacs: [] };
-
-      const [stations, current] = await Promise.all([
-        this.router.getStations(),
-        this.router.getRateLimits(),
-      ]);
-      const desired = this.store.listSpeedLimits();
-      const plan = reconcileRateLimits(desired, stations, current.rules);
-
-      if (plan.toDeleteIndexes.length > 0) {
-        await this.router.deleteRateLimitRules(plan.toDeleteIndexes);
-      }
-      if (plan.shouldEnable && !current.enabled) {
-        await this.router.setRateLimitEnabled(true);
-      }
-      for (const rule of plan.toAdd) {
-        await this.router.addRateLimitRule(rule);
-      }
-      if (!plan.shouldEnable && current.enabled) {
-        await this.router.setRateLimitEnabled(false);
-      }
-
-      return { overflowMacs: plan.overflowMacs };
+      return await run;
     } finally {
-      this.reconciling = false;
+      this.activeReconcile = null;
     }
   }
 
@@ -369,8 +428,8 @@ export class WifiService {
   }
 
   async updateWifiPassword(newPassword: string): Promise<void> {
-    if (newPassword.length < 8 || newPassword.length > 63) {
-      throw new Error("Wi-Fi password must be between 8 and 63 characters");
+    if (newPassword.length < 8 || newPassword.length > 63 || !/^[\x20-\x7e]+$/.test(newPassword)) {
+      throw new Error("Wi-Fi password must be 8 to 63 printable ASCII characters");
     }
     await this.router.setWifiPassword(newPassword);
   }
