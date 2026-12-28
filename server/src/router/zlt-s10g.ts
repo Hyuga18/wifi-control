@@ -2,9 +2,11 @@ import {
   MAX_MAC_FILTER_RULES,
   MAX_RATE_LIMIT_RULES,
   MAX_URL_FILTER_RULES,
+  decodeSmsContent,
   normalizeMac,
   parseMacList,
   parseRateLimitRule,
+  parseSmsDate,
   parseUrlFilterList,
   tryNormalizeMac,
 } from "../domain/rules.js";
@@ -16,6 +18,8 @@ import type {
   RouterAdapter,
   RouterCapabilities,
   RouterRateLimitRule,
+  RouterTelemetry,
+  SmsMessage,
   UrlFilterRule,
   WifiConfig,
 } from "../domain/types.js";
@@ -504,6 +508,89 @@ export class ZltS10gAdapter implements RouterAdapter {
         show_qrcode_flag: current.showQrCode,
         passphrase: b64Encode(newPassword),
       });
+    });
+  }
+
+  async getTelemetry(): Promise<RouterTelemetry> {
+    return this.enqueue(async () => {
+      const data = await this.getCmd(
+        "network_type,network_provider,signalbar,lte_rsrp,lte_band,realtime_rx_thrpt,realtime_tx_thrpt,monthly_rx_bytes,monthly_tx_bytes,sms_unread_num",
+        true,
+      );
+      const parseNum = (v: unknown) => {
+        const n = Number.parseFloat(String(v ?? ""));
+        return Number.isFinite(n) ? n : 0;
+      };
+      const rsrpRaw = Number.parseInt(String(data.lte_rsrp ?? ""), 10);
+      return {
+        networkType: String(data.network_type ?? ""),
+        provider: String(data.network_provider ?? ""),
+        signalBars: Math.max(0, Math.min(5, Math.round(parseNum(data.signalbar)))),
+        rsrpDbm: Number.isFinite(rsrpRaw) ? rsrpRaw : null,
+        band: String(data.lte_band ?? ""),
+        rxBytesPerSec: Math.max(0, Math.round(parseNum(data.realtime_rx_thrpt))),
+        txBytesPerSec: Math.max(0, Math.round(parseNum(data.realtime_tx_thrpt))),
+        monthlyRxBytes: Math.max(0, Math.round(parseNum(data.monthly_rx_bytes))),
+        monthlyTxBytes: Math.max(0, Math.round(parseNum(data.monthly_tx_bytes))),
+        smsUnread: Math.max(0, Math.round(parseNum(data.sms_unread_num))),
+      };
+    });
+  }
+
+  async getSmsInbox(limit = 15): Promise<SmsMessage[]> {
+    return this.enqueue(async () => {
+      await this.ensureSession();
+      const clamped = Math.max(1, Math.min(50, Math.round(limit)));
+      const fetchSms = () =>
+        this.requestJson("GET", "/goform/goform_get_cmd_process", {
+          isTest: "false",
+          cmd: "sms_data_total",
+          page: "0",
+          data_per_page: String(clamped),
+          mem_store: "1",
+          tags: "12",
+          order_by: "order by id desc",
+          CSRFToken: this.csrfToken,
+        });
+
+      let data = await fetchSms();
+      if (!Array.isArray(data.messages)) {
+        const alive = await this.isSessionAlive().catch(() => false);
+        if (!alive) {
+          this.loggedIn = false;
+          await this.loginLocked();
+          data = await fetchSms();
+        }
+      }
+
+      const rawList = Array.isArray(data.messages) ? data.messages : [];
+      const seenIds = new Set<string>();
+      const messages: SmsMessage[] = [];
+      for (const item of rawList) {
+        if (!item || typeof item !== "object") continue;
+        const m = item as Record<string, unknown>;
+        const id = String(m.id ?? "");
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
+        messages.push({
+          id,
+          sender: String(m.number ?? "Unknown"),
+          body: decodeSmsContent(String(m.content ?? "")),
+          date: parseSmsDate(String(m.date ?? "")),
+          unread: String(m.tag ?? "") === "1",
+        });
+        if (messages.length >= clamped) break;
+      }
+      return messages;
+    });
+  }
+
+  async reboot(): Promise<void> {
+    return this.enqueue(async () => {
+      await this.setCmd("REBOOT_DEVICE", {});
+      this.loggedIn = false;
+      this.cookies.clear();
+      this.csrfToken = "";
     });
   }
 }

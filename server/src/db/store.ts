@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeMac } from "../domain/rules.js";
-import type { ConnectedStation, DesiredSpeedLimit } from "../domain/types.js";
+import type {
+  ConnectedStation,
+  ControlMode,
+  DesiredSpeedLimit,
+  DeviceSchedule,
+  DeviceTimer,
+} from "../domain/types.js";
 
 export interface StoredDevice {
   mac: string;
@@ -12,6 +18,7 @@ export interface StoredDevice {
   firstSeenAt: string;
   lastSeenAt: string;
   known: boolean;
+  isAdmin: boolean;
 }
 
 export class DeviceStore {
@@ -31,7 +38,8 @@ export class DeviceStore {
         last_ip TEXT NOT NULL DEFAULT '',
         first_seen_at TEXT NOT NULL,
         last_seen_at TEXT NOT NULL,
-        known INTEGER NOT NULL DEFAULT 0
+        known INTEGER NOT NULL DEFAULT 0,
+        is_admin INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS speed_limits (
         mac TEXT PRIMARY KEY,
@@ -39,7 +47,37 @@ export class DeviceStore {
         upload_kbps INTEGER NOT NULL,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS device_timers (
+        mac TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        download_kbps INTEGER,
+        upload_kbps INTEGER,
+        expires_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS device_schedules (
+        mac TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        download_kbps INTEGER,
+        upload_kbps INTEGER,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        enforced INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
+    // Idempotent upgrades for existing SQLite files.
+    const deviceCols = this.db.prepare(`PRAGMA table_info(devices)`).all() as Array<{ name?: string }>;
+    if (!deviceCols.some((c) => c.name === "is_admin")) {
+      this.db.exec(`ALTER TABLE devices ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0`);
+    }
+    const schedCols = this.db.prepare(`PRAGMA table_info(device_schedules)`).all() as Array<{ name?: string }>;
+    if (!schedCols.some((c) => c.name === "enforced")) {
+      this.db.exec(`ALTER TABLE device_schedules ADD COLUMN enforced INTEGER NOT NULL DEFAULT 0`);
+    }
   }
 
   close(): void {
@@ -68,7 +106,7 @@ export class DeviceStore {
   listDevices(): StoredDevice[] {
     const rows = this.db
       .prepare(
-        `SELECT mac, nickname, last_hostname, last_ip, first_seen_at, last_seen_at, known
+        `SELECT mac, nickname, last_hostname, last_ip, first_seen_at, last_seen_at, known, is_admin
          FROM devices
          ORDER BY last_seen_at DESC`,
       )
@@ -82,6 +120,7 @@ export class DeviceStore {
       firstSeenAt: String(r.first_seen_at),
       lastSeenAt: String(r.last_seen_at),
       known: Number(r.known) === 1,
+      isAdmin: Number(r.is_admin) === 1,
     }));
   }
 
@@ -89,7 +128,7 @@ export class DeviceStore {
     const normalized = normalizeMac(mac);
     const r = this.db
       .prepare(
-        `SELECT mac, nickname, last_hostname, last_ip, first_seen_at, last_seen_at, known
+        `SELECT mac, nickname, last_hostname, last_ip, first_seen_at, last_seen_at, known, is_admin
          FROM devices WHERE mac = ?`,
       )
       .get(normalized) as Record<string, unknown> | undefined;
@@ -103,7 +142,30 @@ export class DeviceStore {
       firstSeenAt: String(r.first_seen_at),
       lastSeenAt: String(r.last_seen_at),
       known: Number(r.known) === 1,
+      isAdmin: Number(r.is_admin) === 1,
     };
+  }
+
+  listAdminMacs(): string[] {
+    const rows = this.db
+      .prepare(`SELECT mac FROM devices WHERE is_admin = 1`)
+      .all() as Array<{ mac?: unknown }>;
+    return rows.map((r) => String(r.mac));
+  }
+
+  setAdmin(mac: string, isAdmin: boolean): StoredDevice {
+    const normalized = normalizeMac(mac);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO devices (mac, nickname, last_hostname, last_ip, first_seen_at, last_seen_at, known, is_admin)
+         VALUES (?, NULL, '', '', ?, ?, ?, ?)
+         ON CONFLICT(mac) DO UPDATE SET
+           is_admin = excluded.is_admin,
+           known = CASE WHEN excluded.is_admin = 1 THEN 1 ELSE devices.known END`,
+      )
+      .run(normalized, now, now, isAdmin ? 1 : 0, isAdmin ? 1 : 0);
+    return this.getDevice(normalized)!;
   }
 
   setNickname(mac: string, nickname: string | null): StoredDevice {
@@ -168,5 +230,109 @@ export class DeviceStore {
   removeSpeedLimit(mac: string): void {
     const normalized = normalizeMac(mac);
     this.db.prepare(`DELETE FROM speed_limits WHERE mac = ?`).run(normalized);
+  }
+
+  listTimers(): DeviceTimer[] {
+    const rows = this.db
+      .prepare(`SELECT mac, kind, download_kbps, upload_kbps, expires_at FROM device_timers`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      mac: String(r.mac),
+      kind: r.kind === "block" ? "block" : "limit",
+      downloadKBps: r.download_kbps === null ? null : Number(r.download_kbps),
+      uploadKBps: r.upload_kbps === null ? null : Number(r.upload_kbps),
+      expiresAt: String(r.expires_at),
+    }));
+  }
+
+  setTimer(timer: DeviceTimer): void {
+    const mac = normalizeMac(timer.mac);
+    this.db
+      .prepare(
+        `INSERT INTO device_timers (mac, kind, download_kbps, upload_kbps, expires_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(mac) DO UPDATE SET
+           kind = excluded.kind,
+           download_kbps = excluded.download_kbps,
+           upload_kbps = excluded.upload_kbps,
+           expires_at = excluded.expires_at`,
+      )
+      .run(mac, timer.kind, timer.downloadKBps, timer.uploadKBps, timer.expiresAt);
+  }
+
+  removeTimer(mac: string): void {
+    this.db.prepare(`DELETE FROM device_timers WHERE mac = ?`).run(normalizeMac(mac));
+  }
+
+  listSchedules(): DeviceSchedule[] {
+    const rows = this.db
+      .prepare(
+        `SELECT mac, kind, download_kbps, upload_kbps, start_time, end_time, enabled, enforced FROM device_schedules`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      mac: String(r.mac),
+      kind: r.kind === "block" ? "block" : "limit",
+      downloadKBps: r.download_kbps === null ? null : Number(r.download_kbps),
+      uploadKBps: r.upload_kbps === null ? null : Number(r.upload_kbps),
+      startTime: String(r.start_time),
+      endTime: String(r.end_time),
+      enabled: Number(r.enabled) === 1,
+      enforced: Number(r.enforced) === 1,
+    }));
+  }
+
+  setSchedule(schedule: DeviceSchedule): void {
+    const mac = normalizeMac(schedule.mac);
+    this.db
+      .prepare(
+        `INSERT INTO device_schedules (mac, kind, download_kbps, upload_kbps, start_time, end_time, enabled, enforced)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(mac) DO UPDATE SET
+           kind = excluded.kind,
+           download_kbps = excluded.download_kbps,
+           upload_kbps = excluded.upload_kbps,
+           start_time = excluded.start_time,
+           end_time = excluded.end_time,
+           enabled = excluded.enabled,
+           enforced = excluded.enforced`,
+      )
+      .run(
+        mac,
+        schedule.kind,
+        schedule.downloadKBps,
+        schedule.uploadKBps,
+        schedule.startTime,
+        schedule.endTime,
+        schedule.enabled ? 1 : 0,
+        schedule.enforced ? 1 : 0,
+      );
+  }
+
+  setScheduleEnforced(mac: string, enforced: boolean): void {
+    this.db
+      .prepare(`UPDATE device_schedules SET enforced = ? WHERE mac = ?`)
+      .run(enforced ? 1 : 0, normalizeMac(mac));
+  }
+
+  removeSchedule(mac: string): void {
+    this.db.prepare(`DELETE FROM device_schedules WHERE mac = ?`).run(normalizeMac(mac));
+  }
+
+  getMode(): ControlMode {
+    const row = this.db
+      .prepare(`SELECT value FROM app_state WHERE key = 'control_mode'`)
+      .get() as { value?: unknown } | undefined;
+    const val = String(row?.value ?? "normal");
+    return val === "work" || val === "gaming" ? val : "normal";
+  }
+
+  setMode(mode: ControlMode): void {
+    this.db
+      .prepare(
+        `INSERT INTO app_state (key, value) VALUES ('control_mode', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(mode);
   }
 }

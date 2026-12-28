@@ -12,6 +12,8 @@ import type {
   RouterAdapter,
   RouterCapabilities,
   RouterRateLimitRule,
+  RouterTelemetry,
+  SmsMessage,
   UrlFilterRule,
   WifiConfig,
 } from "../domain/types.js";
@@ -145,5 +147,45 @@ export class MockRouterAdapter implements RouterAdapter {
 
   async setWifiPassword(newPassword: string): Promise<void> {
     this.wifi.password = newPassword;
+  }
+
+  async getTelemetry(): Promise<RouterTelemetry> {
+    return {
+      networkType: "LTE",
+      provider: "Globe",
+      signalBars: 4,
+      rsrpDbm: -92,
+      band: "41",
+      rxBytesPerSec: 320_000,
+      txBytesPerSec: 64_000,
+      monthlyRxBytes: 42_500_000_000,
+      monthlyTxBytes: 4_800_000_000,
+      smsUnread: 2,
+    };
+  }
+
+  async getSmsInbox(limit = 15): Promise<SmsMessage[]> {
+    const sample: SmsMessage[] = [
+      {
+        id: "101",
+        sender: "GOMO",
+        body: "You have 24.5 GB of No Expiry Data remaining.",
+        date: "2026-12-28 18:00:00",
+        unread: true,
+      },
+      {
+        id: "100",
+        sender: "Globe",
+        body: "Your Globe At Home Prepaid WiFi promo is active.",
+        date: "2026-12-25 12:30:00",
+        unread: false,
+      },
+    ];
+    return sample.slice(0, limit);
+  }
+
+  rebootCount = 0;
+  async reboot(): Promise<void> {
+    this.rebootCount++;
   }
 }

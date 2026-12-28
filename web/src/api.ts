@@ -1,3 +1,26 @@
+export type ControlMode = "normal" | "work" | "gaming";
+
+export interface RouterTelemetry {
+  networkType: string;
+  provider: string;
+  signalBars: number;
+  rsrpDbm: number | null;
+  band: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  monthlyRxBytes: number;
+  monthlyTxBytes: number;
+  smsUnread: number;
+}
+
+export interface SmsMessage {
+  id: string;
+  sender: string;
+  body: string;
+  date: string;
+  unread: boolean;
+}
+
 export interface DeviceView {
   mac: string;
   name: string;
@@ -8,6 +31,7 @@ export interface DeviceView {
   online: boolean;
   known: boolean;
   isAdmin: boolean;
+  isHost: boolean;
   blocked: boolean;
   firstSeenAt: string;
   lastSeenAt: string;
@@ -18,6 +42,20 @@ export interface DeviceView {
     uploadKBps: number;
     enforced: boolean;
   } | null;
+  timer: {
+    kind: "block" | "limit";
+    expiresAt: string;
+    remainingMinutes: number;
+  } | null;
+  schedule: {
+    kind: "block" | "limit";
+    startTime: string;
+    endTime: string;
+    downloadKBps: number | null;
+    uploadKBps: number | null;
+    enabled: boolean;
+    activeNow: boolean;
+  } | null;
 }
 
 export interface DashboardView {
@@ -25,6 +63,8 @@ export interface DashboardView {
   routerHost: string;
   error: string | null;
   firmware: string;
+  mode: ControlMode;
+  telemetry: RouterTelemetry | null;
   capabilities: {
     firmware: string;
     macFilter: boolean;
@@ -52,9 +92,18 @@ export interface DashboardView {
   syncedAt: string;
 }
 
+export interface BlockedAppItem {
+  id: string;
+  name: string;
+  blocked: boolean;
+}
+
 export interface BlockedSitesView {
-  sites: Array<{ index: number; domain: string }>;
-  maxSlots: number;
+  provider: "nextdns" | "router";
+  profileId: string | null;
+  maxSlots: number | null;
+  sites: Array<{ id: string; domain: string }>;
+  apps: BlockedAppItem[];
 }
 
 export interface WifiSettingsView {
@@ -113,17 +162,48 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ known: true }),
     }),
+  setDeviceAdmin: (mac: string, isAdmin: boolean) =>
+    request(`/api/devices/${encodeURIComponent(mac)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ isAdmin }),
+    }),
   blockDevice: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/block`, { method: "POST" }),
   unblockDevice: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/unblock`, { method: "POST" }),
-  setSpeedLimit: (mac: string, downloadMbps: number, uploadMbps: number) =>
+  setSpeedLimit: (
+    mac: string,
+    payload: { downloadKBps: number; uploadKBps: number } | { downloadMbps: number; uploadMbps: number },
+  ) =>
     request<{ ok: true; overflowMacs: string[] }>(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, {
       method: "PUT",
-      body: JSON.stringify({ downloadMbps, uploadMbps }),
+      body: JSON.stringify(payload),
     }),
   clearSpeedLimit: (mac: string) =>
     request(`/api/devices/${encodeURIComponent(mac)}/speed-limit`, { method: "DELETE" }),
+  batchBlockDevices: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/block", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
+  batchUnblockDevices: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/unblock", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
+  batchSetSpeedLimit: (
+    macs: string[],
+    payload: { downloadKBps: number; uploadKBps: number } | { downloadMbps: number; uploadMbps: number },
+  ) =>
+    request<{ ok: true; count: number; overflowMacs: string[] }>("/api/devices/batch/speed-limit", {
+      method: "PUT",
+      body: JSON.stringify({ macs, ...payload }),
+    }),
+  batchClearSpeedLimit: (macs: string[]) =>
+    request<{ ok: true; count: number }>("/api/devices/batch/clear-speed-limit", {
+      method: "POST",
+      body: JSON.stringify({ macs }),
+    }),
   setWifiLock: (locked: boolean) =>
     request("/api/access-control/lock", {
       method: "PUT",
@@ -136,8 +216,23 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ domain }),
     }),
-  removeBlockedSite: (index: number) =>
-    request<BlockedSitesView>(`/api/blocked-sites/${index}`, { method: "DELETE" }),
+  batchAddBlockedSites: (domains: string[]) =>
+    request<BlockedSitesView & { added: string[]; skipped: string[] }>("/api/blocked-sites/batch", {
+      method: "POST",
+      body: JSON.stringify({ domains }),
+    }),
+  removeBlockedSite: (id: string) =>
+    request<BlockedSitesView>(`/api/blocked-sites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  batchRemoveBlockedSites: (ids: string[]) =>
+    request<BlockedSitesView>("/api/blocked-sites/batch/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  setBlockedApp: (appId: string, blocked: boolean) =>
+    request<BlockedSitesView>(`/api/blocked-apps/${encodeURIComponent(appId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ blocked }),
+    }),
 
   getWifi: () => request<WifiSettingsView>("/api/wifi"),
   updateWifiPassword: (password: string) =>
@@ -145,4 +240,39 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ password }),
     }),
+
+  setMode: (mode: ControlMode) =>
+    request<{ ok: true; mode: ControlMode; affectedDevices: number; overflowMacs: string[] }>("/api/mode", {
+      method: "PUT",
+      body: JSON.stringify({ mode }),
+    }),
+  setDeviceTimer: (
+    mac: string,
+    payload: { kind: "block" | "limit"; durationMinutes: number; downloadKBps?: number; uploadKBps?: number },
+  ) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/timer`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  clearDeviceTimer: (mac: string) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/timer`, { method: "DELETE" }),
+  setDeviceSchedule: (
+    mac: string,
+    payload: {
+      kind: "block" | "limit";
+      startTime: string;
+      endTime: string;
+      downloadKBps?: number;
+      uploadKBps?: number;
+      enabled?: boolean;
+    },
+  ) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/schedule`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  clearDeviceSchedule: (mac: string) =>
+    request(`/api/devices/${encodeURIComponent(mac)}/schedule`, { method: "DELETE" }),
+  getSmsInbox: (limit = 12) => request<{ messages: SmsMessage[] }>(`/api/sms?limit=${limit}`),
+  rebootRouter: () => request<{ ok: true }>("/api/router/reboot", { method: "POST" }),
 };

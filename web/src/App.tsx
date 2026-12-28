@@ -7,7 +7,7 @@ import {
   type DashboardView,
   type WifiSettingsView,
 } from "./api";
-import { DevicesView } from "./components/DevicesView";
+import { DevicesView, formatSpeedPair } from "./components/DevicesView";
 import { SitesView } from "./components/SitesView";
 import { StatusView } from "./components/StatusView";
 import { WifiView } from "./components/WifiView";
@@ -273,6 +273,15 @@ export function App() {
                   </span>
                   {dashboard && reachable && (
                     <>
+                      {dashboard.telemetry && (
+                        <span>
+                          {dashboard.telemetry.networkType || "LTE"}
+                          {dashboard.telemetry.band ? ` B${dashboard.telemetry.band}` : ""} ·{" "}
+                          {dashboard.telemetry.signalBars}/5 ·{" "}
+                          {Math.round(dashboard.telemetry.rxBytesPerSec / 1024)}↓{" "}
+                          {Math.round(dashboard.telemetry.txBytesPerSec / 1024)}↑ KB/s
+                        </span>
+                      )}
                       <span>{onlineCount} online</span>
                       <span>
                         {dashboard.slots.rateLimitUsed}/{dashboard.slots.rateLimitMax} caps
@@ -405,20 +414,140 @@ export function App() {
             onAcknowledge={(mac) =>
               runDeviceAction(mac, () => api.acknowledgeDevice(mac), "Marked device as known")
             }
+            onSetAdmin={(mac, isAdmin) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceAdmin(mac, isAdmin),
+                isAdmin
+                  ? "Marked as admin — protected from limits, blocks, and modes"
+                  : "Removed admin protection",
+              )
+            }
             onBlock={(mac) => runDeviceAction(mac, () => api.blockDevice(mac), "Device blocked")}
             onUnblock={(mac) =>
               runDeviceAction(mac, () => api.unblockDevice(mac), "Device unblocked")
             }
-            onSetSpeed={(mac, down, up) =>
+            onSetSpeedKBps={(mac, downKBps, upKBps) =>
               runDeviceAction(
                 mac,
-                () => api.setSpeedLimit(mac, down, up),
-                `Speed cap set to ${down}↓ / ${up}↑ Mbps`,
+                () => api.setSpeedLimit(mac, { downloadKBps: downKBps, uploadKBps: upKBps }),
+                `Speed cap set to ${formatSpeedPair(downKBps, upKBps)}`,
               )
             }
             onClearSpeed={(mac) =>
               runDeviceAction(mac, () => api.clearSpeedLimit(mac), "Speed cap removed")
             }
+            onSetMode={async (mode) => {
+              setBusyGlobal(true);
+              try {
+                const res = await api.setMode(mode);
+                const noun = res.affectedDevices === 1 ? "device" : "devices";
+                const label =
+                  res.overflowMacs.length > 0
+                    ? "Mode applied, but all 10 router speed-limit slots are full"
+                    : mode === "work"
+                      ? `Work mode on (${res.affectedDevices} ${noun} capped to 100 KB/s)`
+                      : mode === "gaming"
+                        ? `Gaming mode on (${res.affectedDevices} ${noun} capped to 50 KB/s)`
+                        : "Normal mode restored";
+                showToast(label, res.overflowMacs.length > 0);
+                await refreshDashboard(true);
+                setSitesData(null);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Failed to switch mode", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onSetTimer={(mac, payload) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceTimer(mac, payload),
+                payload.kind === "block"
+                  ? `Paused for ${payload.durationMinutes}m`
+                  : `Timed speed cap set (${payload.durationMinutes}m)`,
+              )
+            }
+            onClearTimer={(mac) =>
+              runDeviceAction(mac, () => api.clearDeviceTimer(mac), "Timer cancelled")
+            }
+            onSetSchedule={(mac, payload) =>
+              runDeviceAction(
+                mac,
+                () => api.setDeviceSchedule(mac, payload),
+                `Quiet hours saved (${payload.startTime}–${payload.endTime})`,
+              )
+            }
+            onClearSchedule={(mac) =>
+              runDeviceAction(mac, () => api.clearDeviceSchedule(mac), "Quiet hours removed")
+            }
+            onBatchBlock={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchBlockDevices(macs);
+                showToast(`Blocked ${macs.length} ${macs.length === 1 ? "device" : "devices"}`);
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch block failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchUnblock={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchUnblockDevices(macs);
+                showToast(`Unblocked ${macs.length} ${macs.length === 1 ? "device" : "devices"}`);
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch unblock failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchSetSpeedKBps={async (macs, downKBps, upKBps) => {
+              setBusyGlobal(true);
+              try {
+                const res = await api.batchSetSpeedLimit(macs, {
+                  downloadKBps: downKBps,
+                  uploadKBps: upKBps,
+                });
+                if (res.overflowMacs.length > 0) {
+                  showToast("Saved, but all 10 router speed-limit slots are full", true);
+                } else {
+                  showToast(
+                    `Applied ${formatSpeedPair(downKBps, upKBps)} to ${macs.length} ${macs.length === 1 ? "device" : "devices"}`,
+                  );
+                }
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch speed limit failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchClearSpeed={async (macs) => {
+              setBusyGlobal(true);
+              try {
+                await api.batchClearSpeedLimit(macs);
+                showToast(
+                  `Removed speed caps from ${macs.length} ${macs.length === 1 ? "device" : "devices"}`,
+                );
+                await refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Failed to clear speed caps", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
           />
         )}
 
@@ -442,15 +571,62 @@ export function App() {
                 setBusyGlobal(false);
               }
             }}
-            onRemove={async (index) => {
+            onBatchAdd={async (rawInput) => {
               setBusyGlobal(true);
               try {
-                const updated = await api.removeBlockedSite(index);
+                const updated = await api.batchAddBlockedSites([rawInput]);
+                setSitesData(updated);
+                const msg =
+                  updated.added.length > 0
+                    ? `Blocked ${updated.added.length} ${updated.added.length === 1 ? "site" : "sites"}${updated.skipped.length > 0 ? ` (${updated.skipped.length} already blocked)` : ""}`
+                    : "All entered sites were already blocked";
+                showToast(msg);
+                void refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch block failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onRemove={async (id) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.removeBlockedSite(id);
                 setSitesData(updated);
                 showToast("Website unblocked");
                 void refreshDashboard(true);
               } catch (err) {
                 showToast(err instanceof Error ? err.message : "Failed to remove site", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onBatchRemove={async (ids) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.batchRemoveBlockedSites(ids);
+                setSitesData(updated);
+                showToast(`Unblocked ${ids.length} ${ids.length === 1 ? "site" : "sites"}`);
+                void refreshDashboard(true);
+                return true;
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Batch remove failed", true);
+                return false;
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
+            onToggleApp={async (appId, blocked, label) => {
+              setBusyGlobal(true);
+              try {
+                const updated = await api.setBlockedApp(appId, blocked);
+                setSitesData(updated);
+                showToast(blocked ? `Blocked ${label}` : `Unblocked ${label}`);
+                void refreshDashboard(true);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : `Failed to update ${label}`, true);
               } finally {
                 setBusyGlobal(false);
               }
@@ -482,6 +658,18 @@ export function App() {
           <StatusView
             dashboard={dashboard}
             pinRequired={pinRequired}
+            busy={busyGlobal}
+            onReboot={async () => {
+              setBusyGlobal(true);
+              try {
+                await api.rebootRouter();
+                showToast("Modem rebooting — Wi-Fi will return in ~60s");
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : "Reboot failed", true);
+              } finally {
+                setBusyGlobal(false);
+              }
+            }}
             onLogout={async () => {
               try {
                 await api.logout();

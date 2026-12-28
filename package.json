@@ -1,6 +1,6 @@
 {
   "name": "wifi-control",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "dev:web": "pnpm --filter @wifi-control/web dev",
     "test": "pnpm --filter @wifi-control/server test",
     "typecheck": "pnpm -r typecheck",
-    "build": "pnpm -r build"
+    "build": "pnpm -r build",
+    "build:mac": "./scripts/build-macos-app.sh"
   }
 }
